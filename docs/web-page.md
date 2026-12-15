@@ -30,7 +30,7 @@ Disputed sentences come first. A sentence that passed the quick check shows the 
 
 ## All runs
 
-Why each run started, which commit it documented, and its result.
+Why each run started, its status and which commit it documented. Open a run to see what it did, or why it failed.
 
 ![The table of all runs](images/web-all-runs.png)
 
