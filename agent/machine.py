@@ -321,7 +321,7 @@ class Machine:
             c["hashes"]["sections"][sid] = h
             old = prev.get("sections", {}).get(sid)
             if old:
-                c["sections"][sid] = old
+                c["sections"][sid] = writer.tidy(old)
             if not old or prev["hashes"]["sections"].get(sid) != h:
                 c["todo_sections"].append(sid)
         self.trace("check", "hashes", todo=c["todo_routes"] + c["todo_sections"], unchanged=[x for x in [*c["hashes"]["routes"], *c["hashes"]["sections"]] if x not in c["todo_routes"] + c["todo_sections"]])
@@ -551,7 +551,7 @@ class Machine:
         sh(self.trace, ["git", "bundle", "create", "-q", str(self.dir / "result.bundle"), f"{c['base_sha']}..{branch}"], self.repo)
         c["result_sha"] = sha
         if not self.can_publish():
-            return "done", f"committed {sha[:7]} on local branch {branch}; not pushed (PUBLISH is off or GITHUB_TOKEN is empty)"
+            return "done", f"committed {sha[:7]} on local branch {branch}; not pushed: {'GITHUB_TOKEN is empty in local.env' if self.cfg.publish else 'PUBLISH is false in local.env'}"
         publish.push(self.trace, self.cfg, self.repo, branch, self.dir / "askpass.sh")
         c["pr_url"] = publish.open_pr(self.trace, self.cfg, branch, title, body)
         c["published"] = True

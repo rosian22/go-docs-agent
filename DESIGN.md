@@ -44,7 +44,7 @@ Writer and judge are the same model, so agreement is not proof. Three things mak
 
 - A "supported" verdict counts only with a real line or quote from the code.
 - It judges one sentence at a time and sees what the running service really answered. Our first version judged whole paragraphs, and reading its output by hand we found three false half-sentences it had accepted, such as "defaults to RON if empty *or invalid*".
-- We measure it. On 34 claims about catalog-poc it caught 18 of 18 false ones, including those it had missed, and accepted 15 of 16 true ones (`evals/judge_eval.py`).
+- We measure it. On 43 claims about catalog-poc it caught 23 of 23 false ones, including those it had missed, and accepted 18 of 20 true ones (`evals/judge_eval.py`).
 
 The judge was also the slowest part, 57% of a full run. It now does a quick check with only a line number per sentence, and a full check with quote and reason only where the quick one has a doubt.
 
@@ -60,7 +60,7 @@ The judge was also the slowest part, 57% of a full run. It now does a quick chec
 
 ## Known limitations
 
-- A wrong explanation with a valid citation is caught only by the judge, and its test is small: 34 claims, one service, and we tuned the judge on some of them. After an update run it had confirmed 200 of 200 statements. A separate review of all 190 sentences found 4 wrong and 7 imprecise, so about 94% were fully right. The worst said there is no health check: writer and judge were not shown the router, and both took "not in this code" for "does not exist".
+- A wrong explanation with a valid citation is caught only by the judge, and its test is small: 43 claims, one service, and we tuned the judge on some of them. After one run the judge had confirmed every statement, but a separate review of all 190 sentences found 4 wrong and 7 imprecise: 94% fully right. The worst said there is no health check, because writer and judge were not shown the router. Both now get complete lists of routes, settings, error codes and tests. That fixed this one, and the next run scored 95%. The other three wrong sentences passed the judge again.
 - An update is not fast yet. Small commits took 8 to 12 minutes with the local model, against 13 to 17 for a full run. One new query parameter took 11.5, because it touches most sections and the model answers one call at a time.
 - The extractor knows `net/http` with constant route patterns. Chi, Gin or generated routers need an adapter.
 - Only GET routes are probed. Request bodies are extracted but their limits are not tested.

@@ -56,20 +56,44 @@ FALSE = [
     "The quantity is capped by the product's stock.",
 ]
 
+# Claims about what is missing. The judge sees only part of the code, so these need the parser's complete lists.
+MISSING = {
+    "operations": ([  # true
+        "`GET /healthz` can be used as a health check.",
+        "`PORT` is the only environment variable the service reads.",
+    ], [  # false
+        "No explicit health check endpoint is defined in the source code.",  # Qwen wrote this one, and the judge confirmed it
+        "The service does not expose a way to check whether it is running.",
+        "The service has no product detail route.",
+    ]),
+    "changing-safely": ([
+        "No test covers what `logRequests` writes to the log.",
+        "`TestProductErrors` checks that an unknown product returns 404.",
+    ], [
+        "There is no test for unknown paths or wrong methods.",
+        "`ParseCurrency` has no test.",
+    ]),
+}
+
 
 def main():
     root = Path(sys.argv[1]).resolve()
     facts = json.loads(subprocess.run(["gofacts", "facts", str(root)], cwd=root, check=True, capture_output=True, text=True).stdout)
-    src, _ = writer.section_context(root, facts, {}, "business-rules")
-    claims = [(t, True) for t in TRUE] + [(t, False) for t in FALSE]
-    random.Random(7).shuffle(claims)
+    files = {n: (root / n).read_text() for n in ("README.md", "Makefile", "Dockerfile", ".dockerignore", "go.mod") if (root / n).exists()}
+    groups = []
+    for sid, (true, false) in {"business-rules": (TRUE, FALSE), **MISSING}.items():
+        claims = [(t, True) for t in true] + [(t, False) for t in false]
+        random.Random(7).shuffle(claims)
+        src = writer.section_context(root, facts, files, sid)[0]
+        groups += [(src, claims[i:i + 12]) for i in range(0, len(claims), 12)]
+    n_false = sum(not truth for _, part in groups for _, truth in part)
+    n_true = sum(truth for _, part in groups for _, truth in part)
     cfg = Config.load()
     print("| thinking | false claims caught | true claims accepted | seconds | tokens out |\n|---|---|---|---|---|")
     misses = []
     for effort in sys.argv[2:] or [cfg.judge_reasoning_effort]:
         caught = accepted = secs = out = 0
-        for i in range(0, len(claims), 12):
-            part = claims[i:i + 12]
+        for src, part in groups:
             blocks = [{"text": t, "block": n} for n, (t, _) in enumerate(part)]
             try:
                 used = []
@@ -78,7 +102,7 @@ def main():
                     a, u = LLM(dataclasses.replace(cfg, llm_max_output_tokens=14000)).ask(*prompt, "judge", effort if effort != "default" else "")
                     used.append(u)
                     return a
-                verdicts = writer.judge(ask, src, blocks, "")
+                verdicts = writer.judge(ask, src, blocks, writer.complete_lists(facts).strip())
             except LLMBadOutput as e:
                 misses.append(f"{effort}: no usable answer: {e}")
                 secs += e.usage["duration"]
@@ -91,7 +115,7 @@ def main():
                 accepted += truth and said
                 if said != truth:
                     misses.append(f"{effort}: {'MISSED false' if not truth else 'disputed true'}: {text} -> {verdict.get(n, {}).get('reason', '')[:200]}")
-        print(f"| {effort} | {caught}/{len(FALSE)} | {accepted}/{len(TRUE)} | {secs:.0f} | {out} |", flush=True)
+        print(f"| {effort} | {caught}/{n_false} | {accepted}/{n_true} | {secs:.0f} | {out} |", flush=True)
     print("\n" + "\n".join(misses))
 
 

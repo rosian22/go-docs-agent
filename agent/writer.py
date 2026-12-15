@@ -4,12 +4,13 @@ import re
 
 from .text import real_quote, sentences, squash
 
-VERSION = "writer-5"
-JUDGE_VERSION = "judge-3"
+VERSION = "writer-7"
+JUDGE_VERSION = "judge-4"
 WRITE_SYSTEM = """You write documentation for a Go HTTP service, for an engineer who has never seen it. You get source code, each piece under its cite key.
 
 Rules:
 - State only what the source and the observed answers show. If you are not sure, leave it out.
+- You see only a part of the code. Never write that the service lacks something only because you do not see it. The complete lists show what exists.
 - Every block lists the keys that prove it in cites. Cite the code that does the thing, not code nearby. Never write cite keys inside text.
 - Write specific facts: exact names, limits, defaults, order of steps, and how rounding works. No filler, no praise, no advice that the code does not support.
 - Use only numbers that appear in the cited source. Never calculate example values; real examples are added automatically.
@@ -22,6 +23,7 @@ JUDGE_SYSTEM = """You check documentation against source code. You did not write
 For each numbered claim, read the source and decide:
 - supported: the source shows that every part of the claim is true.
 - unsupported: any part is wrong, even one word such as "missing", "invalid", "always" or "only", or the source does not show it. Say which part and what the code really does.
+The source is only a part of the service. Not seeing something there does not prove that it does not exist. A claim that something is missing, not defined or not tested is supported only if the complete lists or the code itself prove it. The lists are complete: if a claim says that something on them does not exist, it is unsupported.
 Check direction and order carefully: rounding up or down, which check runs first, > or >=, before or after conversion, always or only sometimes. Check units too: an amount in a response is in the currency itself, even if the code calculates in minor units.
 quote is one line copied exactly from the source or from the observed answers that decides the matter. A key such as file.go#Name is not a quote.
 reason is one short sentence that says what the quoted code does and why that fits or contradicts the claim."""
@@ -54,6 +56,7 @@ def _router(facts):
     return [k for k in _in_dirs(facts, "func") if k not in inside]
 
 
+HEALTH = re.compile(r"health|ready|live|ping|status", re.I)
 SECTIONS = {
     "overview": {"file": "overview.md", "title": "Overview", "files": ["README.md", "go.mod"],
                  "symbols": lambda f: _router(f) + [r["handler"] for r in f["routes"]] + [k for k in _in_dirs(f, "type") if k in _slices(f)],
@@ -71,7 +74,7 @@ SECTIONS = {
                "brief": "The JSON shape of errors, every error code with its status and cause, the order in which checks run and what that means when several things are wrong, how panics are handled, and how answers from the router itself differ from handler errors. 8 to 14 blocks.",
                "must": lambda f, files: _codes(f)},
     "operations": {"file": "operations.md", "title": "Configure, run, test and ship", "files": ["Makefile", "Dockerfile", "go.mod", "README.md", ".dockerignore"],
-                   "symbols": lambda f: [f["main_file"] + "#main", f["main_file"] + "#run"] + [f"{e['file']}#{k.split('#')[1]}" for e in f["env_vars"] for k in f["symbols"] if k.startswith(e["file"] + "#env")] + [k for k in _router(f) if "log" in k.lower()],
+                   "symbols": lambda f: _router(f) + [r["handler"] for r in f["routes"] if HEALTH.search(r["path"])],
                    "brief": "Configuration with defaults, how to run it, how to test it, how the Docker image is built and what it contains, timeouts, shutdown behaviour, health check and logs. Point out version differences between files if there are any. 8 to 14 blocks.",
                    "must": lambda f, files: [e["name"] for e in f["env_vars"]] + [f"make {t}" for t in makefile_targets(files)]},
     "changing-safely": {"file": "changing-safely.md", "title": "Changing the service safely", "files": [],
@@ -115,12 +118,19 @@ def observed_notes(observed, routes=None, router=True) -> str:
     return "\n".join(lines)
 
 
+def complete_lists(facts) -> str:
+    """What exists, from the parser. Without it, "not in the code I was shown" turns into "does not exist"."""
+    tests = [k.split("#")[1] for k in _in_dirs(facts, "test")]
+    lists = {"routes": [r["id"] for r in facts["routes"]], "environment variables": [e["name"] for e in facts["env_vars"]], "error codes": _codes(facts), "tests": tests}
+    return "".join(f"- complete list of {name}: {', '.join(dict.fromkeys(items)) or 'none'}\n" for name, items in lists.items())
+
+
 def notes_for(sid, observed, facts) -> str:
     if sid == "operations":
-        return ""
+        return complete_lists(facts).strip()
     chain = [k.split("#")[1] for k in facts.get("middleware", [])]
     order = f"- order of every request: {', then '.join(chain)}, then the router, then the handler\n" if chain else ""
-    return order + observed_notes(observed, routes=[] if sid == "architecture" else None, router=sid in ("errors", "architecture"))
+    return complete_lists(facts) + order + observed_notes(observed, routes=[] if sid == "architecture" else None, router=sid in ("errors", "architecture"))
 
 
 def _obj(props):
@@ -158,7 +168,7 @@ def numbered(blocks, only=()):
 def source_prompt(src, notes):
     out = [f"Source code:\n\n{render_source(src)}"]
     if notes:
-        out.append("Observed on the running service. Use it to get the behaviour right, and cite the code that causes it (the routing code when no handler matches):\n" + notes)
+        out.append("Complete lists from a parser, and answers observed on the running service. Use them to get the behaviour right, and cite the code that causes it (the routing code when no handler matches):\n" + notes)
     return out
 
 
@@ -171,7 +181,7 @@ def write_prompt(sid, src, must, notes):
     return "\n\n".join(out)
 
 
-KEY_IN_TEXT = re.compile(r"\s*\((?:cites?|source)s?:[^)]*\)|\s*[\[(]`?[\w./-]+\.go#[\w.]+`?(?:,\s*`?[^\])]*`?)?[\])]")
+KEY_IN_TEXT = re.compile(r"\s*\bcites?\s*[=:]\s*\[[^\]]*\]|\s*\((?:cites?|source)s?:[^)]*\)|\s*[\[(]`?[\w./-]+\.go#[\w.]+`?(?:,\s*`?[^\])]*`?)?[\])]")
 
 
 def tidy(blocks):
@@ -184,7 +194,7 @@ def fix_prompt(sid, src, must, notes, blocks, feedback, updated, diff=""):
         return "\n\n".join([*source_prompt(src, notes), f"These blocks of the section \"{SECTIONS[sid]['title']}\" need a correction:\n" + numbered(blocks, only),
                             "A review found these problems:\n" + "\n".join(f"- {f}" for f in feedback),
                             "Return each of these blocks corrected in replace, by its number. Change only what the problem names. Use delete if a block has nothing true left to say."])
-    why = ("The source code changed since this section was written. Find the blocks that are now wrong or incomplete."
+    why = (("The source code changed since this section was written." if diff else "This section was written by an older version of these instructions.") + " Find the blocks that are wrong or incomplete."
            + (f"\nWhat changed in the code (lines with - are gone, lines with + are new):\n{diff}" if diff else "") if updated else
            "A review found these problems:\n" + "\n".join(f"- {f}" for f in feedback))
     return "\n\n".join([write_prompt(sid, src, must, notes), "The section already exists:\n" + numbered(blocks), why,
@@ -204,6 +214,8 @@ def apply_fix(blocks, fix):
 
 
 # --- checks by code ---------------------------------------------------------
+# "No health endpoint is defined". Code cannot prove such a sentence, so the docs say what exists instead. "If no route matches" is fine.
+ABSENT = re.compile(r"\b(?:no|lacks?(?: an?)?|without(?: an?)?) (?:[\w/`-]+ ){0,4}?(?:endpoint|route|environment variable)s?\b(?! (?:match|fits))", re.I)
 NUMBER = re.compile(r"(?<![\w.\-/#])\d+(?:,\d{3})*(?:\.\d+)?(?![\w\-]|\.\d)")
 OK_WORDS = set("""GET POST PUT PATCH DELETE HEAD HTTP JSON curl docker localhost true false null nil make http https
 application json text plain charset utf Content-Type Content Type Allow error string int""".split())
@@ -224,6 +236,11 @@ def check_blocks(sid, blocks, src, must, facts, files, router, corpus) -> list:
     known_paths = [re.compile("^" + re.sub(r"\\\{\w+\\\}", r"[^/]+", re.escape(r["path"])) + "$") for r in facts["routes"]]
     observed = {r["request"].split(" ", 1)[1] for r in router}
     for i, b in enumerate(blocks, 1):
+        if m := ABSENT.search(b["text"]):
+            problems.append((i, f"\"{m[0]}\" says that something does not exist. Say what exists instead, or delete the sentence. Routes: {', '.join(r['id'] for r in facts['routes'])}. "
+                                f"Environment variables: {', '.join(e['name'] for e in facts['env_vars']) or 'none'}"))
+        if leaked := re.search(r"\bcites\b|\.go#\w", b["text"]):
+            problems.append((i, f"the text contains a cite key or \"{leaked[0]}\"; cite keys belong in cites only"))
         bad = [c for c in b["cites"] if c not in src]
         if bad:
             problems.append((i, f"cites unknown keys {bad}"))
@@ -268,14 +285,14 @@ def quick_schema(n, last_line):
 
 
 def evidence_text(src, notes) -> str:
-    return f"Source code:\n\n{render_source(src)}" + (f"\n\nObserved on the running service:\n{notes}" if notes else "")
+    return f"Source code:\n\n{render_source(src)}" + (f"\n\nComplete lists from a parser, and answers observed on the running service:\n{notes}" if notes else "")
 
 
 def number_lines(text):
     """(text with numbered lines, the lines). Empty lines and titles get no number."""
     lines, out = [], []
     for line in text.split("\n"):
-        if line.strip() and not line.startswith(("### ", "Source code:", "Observed on ")):
+        if line.strip() and not line.startswith(("### ", "Source code:", "Complete lists from ")):
             lines.append(line)
             line = f"{len(lines)}: {line}"
         out.append(line)

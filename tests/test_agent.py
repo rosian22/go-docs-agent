@@ -217,6 +217,38 @@ def test_judge_skips_what_it_already_confirmed(bench, origin):
     assert old and old <= {d for ds in m.ctx["confirmed"].values() for d in ds}
 
 
+@pytest.mark.parametrize("text, wrong", [
+    ("No explicit health check endpoint is defined in the source code.", True),
+    ("The service lacks a health route.", True),
+    ("It reads no environment variables.", True),
+    ("If no route matches, the router answers with 404.", False),
+    ("No item has this ID.", False),
+    ("No test covers the log line.", False),
+])
+def test_claims_that_something_is_missing(text, wrong):
+    assert bool(writer.ABSENT.search(text)) == wrong
+
+
+@pytest.mark.parametrize("leak", [' cites = ["a/b.go#Run", "a/b.go#T.Get"]', " (cites: a/b.go#Run)", " [a/b.go#Run]", ' cites: ["Makefile"]'])
+def test_cite_keys_do_not_stay_in_the_text(leak):
+    """A run once published paragraphs that ended with cites = [...]."""
+    block = {"heading": "", "style": "paragraph", "text": "It starts `Run`." + leak, "cites": ["a/b.go#Run"]}
+    assert writer.tidy([block])[0]["text"] == "It starts `Run`."
+
+
+def test_writer_and_judge_see_what_exists(bench):
+    """Both once agreed that there is no health check, because neither was shown the router."""
+    _, _, m = bench.run()
+    facts = m.ctx["facts"]
+    notes = writer.notes_for("operations", m.ctx["observed"], facts)
+    assert all(r["id"] in notes for r in facts["routes"]) and "complete list of tests: Test" in notes
+    src, must = m.context_for("operations")
+    assert any("HandleFunc" in text or "Handle(" in text for text in src.values())
+    blocks = [{"heading": "", "style": "paragraph", "text": "No health check endpoint is defined.", "cites": [next(iter(src))]}]
+    found = writer.check_blocks("operations", blocks, src, [], facts, {}, m.ctx["observed"]["router"], "")
+    assert len(found) == 1 and "does not exist" in found[0][1] and facts["routes"][0]["id"] in found[0][1]
+
+
 def test_update_explains_what_changed_in_the_docs(bench, origin):
     """First run: no summary. Update: one, in the run and the pull request. A bad answer does not stop the run."""
     first_id, _, first = bench.run()
