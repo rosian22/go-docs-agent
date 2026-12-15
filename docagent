@@ -1,0 +1,42 @@
+#!/bin/sh
+# Start and watch the agent, here or on the Docker host named in local.env.
+set -eu
+cd "$(dirname "$0")"
+[ -f local.env ] || { echo "local.env is missing. Run: cp local.env.example local.env, then fill it in." >&2; exit 1; }
+HOST=$(sed -n 's/^DOCKER_SSH_HOST=//p' local.env | tail -1 | tr -d '[:space:]"')
+DIR=go-docs-agent
+
+on_host() { if [ -n "$HOST" ]; then ssh ${TTY:+-t} "$HOST" "cd $DIR && $1"; else sh -c "$1"; fi; }
+sync_code() {
+  [ -n "$HOST" ] || return 0
+  ssh "$HOST" "mkdir -p $DIR"
+  rsync -az --delete --exclude .git --exclude results --exclude __pycache__ ./ "$HOST:$DIR/"
+  ssh "$HOST" "chmod 600 $DIR/local.env"
+}
+up() { sync_code; on_host "docker compose --env-file local.env up -d --build --quiet-pull"; }
+
+cmd=${1:-help}; [ $# -gt 0 ] && shift
+case "$cmd" in
+  up)      up ;;
+  run)     up; on_host "docker compose --env-file local.env exec -T agent python -m agent run $*" ;;
+  status|runs|trace|doctor) on_host "docker compose --env-file local.env exec -T agent python -m agent $cmd $*" ;;
+  watch)   TTY=1; on_host "docker compose --env-file local.env exec agent python -m agent status --watch $*" ;;
+  logs)    on_host "docker compose --env-file local.env logs -f --tail 100 agent" ;;
+  test)    sync_code; on_host "docker compose --env-file local.env build -q && docker compose --env-file local.env run --rm -T --no-deps --entrypoint python agent -m pytest -q -p no:cacheprovider tests" ;;
+  results) mkdir -p results
+           on_host "docker compose --env-file local.env exec -T agent tar -C /data/runs --exclude repo --exclude pristine --exclude service --exclude askpass.sh -cf - ." | tar -xf - -C results
+           echo "saved to results/" ;;
+  down)    on_host "docker compose --env-file local.env down" ;;
+  *) cat <<'HELP'
+./docagent run [--fresh]   build, start, and document the target repo; continues an unfinished run
+./docagent status [run]    steps, time, tokens, cost and errors
+./docagent watch           the same, live
+./docagent runs            list all runs
+./docagent trace [run]     print the trace as JSON lines
+./docagent results         copy traces, model transcripts and patches to ./results
+./docagent doctor          check the connections in local.env
+./docagent test            run the agent's own tests
+./docagent logs | up | down
+HELP
+  ;;
+esac

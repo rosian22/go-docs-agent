@@ -1,0 +1,40 @@
+name: go-docs-agent
+services:
+  agent:
+    build: .
+    image: go-docs-agent:local
+    env_file: ${ENV_FILE:-local.env}
+    command: serve
+    init: true
+    # Docker starts it again after a crash or reboot, and it resumes the unfinished step.
+    restart: unless-stopped
+    volumes:
+      - data:/data
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+  # A read-only page about the runs. It gets no secrets from local.env.
+  ui:
+    image: go-docs-agent:local
+    command: ui
+    init: true
+    restart: unless-stopped
+    depends_on:
+      - agent
+    ports:
+      - ${UI_BIND:-127.0.0.1}:${UI_PORT:-8090}:8090
+    volumes:
+      - data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+volumes:
+  data:

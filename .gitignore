@@ -1,0 +1,13 @@
+# Real settings and secrets live here. Only local.env.example is committed.
+local.env
+*.env
+!local.env.example
+
+/data/
+/results/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.DS_Store
+tools/gofacts/gofacts

@@ -1,0 +1,7 @@
+.git
+local.env
+*.env
+data
+results
+__pycache__
+docs

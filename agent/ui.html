@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>go-docs-agent</title>
+<style>
+:root{color-scheme:light;--bg:#f6f6f5;--card:#fff;--line:#e3e3e0;--ink:#191919;--ink2:#5f5f5f;--in:#257de0;--out:#f47230;--good:#00702f;--bad:#b3261e;--warn:#8a5a00;--run:#1b64be;--sel:#e9f2fd;--code:#f3f3f1;--add:#e3f5e8;--del:#fdeaea}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#121212;--card:#191919;--line:#333;--ink:#efefef;--ink2:#a6a6a6;--in:#338ced;--out:#e76624;--good:#5fd08a;--bad:#ff8b85;--warn:#f0b64a;--run:#84b9f3;--sel:#16283d;--code:#222;--add:#14301e;--del:#3a1a1a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}
+button,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px 10px}
+button{cursor:pointer}button:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--in);outline-offset:1px}
+header{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line)}
+h1{font-size:16px;margin:0}h2{font-size:15px;margin:0 0 8px}h3{font-size:13px;margin:18px 0 6px;color:var(--ink2);font-weight:600}
+nav button[aria-current=true]{background:var(--sel);border-color:var(--in)}
+main{padding:14px 16px;max-width:1500px;margin:auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:12px;min-width:0}
+.cols{display:grid;grid-template-columns:minmax(340px,5fr) minmax(0,7fr);gap:12px;align-items:start}
+@media(max-width:900px){.cols{grid-template-columns:minmax(0,1fr)}}
+.tiles{display:flex;flex-wrap:wrap;gap:6px 26px}.tile b{display:block;font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}.tile span{color:var(--ink2);font-size:12px}
+.row{display:grid;grid-template-columns:20px minmax(0,1fr) 62px 110px;gap:8px;align-items:center;width:100%;text-align:left;border:0;border-radius:6px;padding:5px 6px;background:none}
+.row:hover{background:var(--code)}.row[aria-pressed=true]{background:var(--sel)}
+.row small{color:var(--ink2);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.bar{display:flex;gap:2px;height:8px}.bar i{height:8px;min-width:1px}.bar .i{background:var(--in)}.bar .o{background:var(--out);border-radius:0 4px 4px 0}
+.key{display:inline-block;width:9px;height:9px;border-radius:2px;margin:0 4px 0 10px}
+.done,.confirmed{color:var(--good)}.failed,.disputed{color:var(--bad)}.interrupted,.waiting,.notproven{color:var(--warn)}.running,.queued{color:var(--run)}.skipped{color:var(--ink2)}
+.tag{display:inline-block;border:1px solid currentColor;border-radius:10px;padding:0 7px;font-size:12px;white-space:nowrap}
+.mut{color:var(--ink2)}
+pre{margin:4px 0;padding:8px 10px;background:var(--code);border-radius:6px;overflow:auto;max-height:420px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--ink2);font-weight:600;font-size:12px}
+.scroll{overflow-x:auto}.tight td{white-space:nowrap}.tight td:nth-child(5){white-space:normal;min-width:240px}
+summary{cursor:pointer;padding:3px 0}
+.work{list-style:none;margin:0;padding:0}.work li{display:flex;gap:8px;padding:3px 0}.work .num{margin-left:auto}
+.claim{border-left:3px solid currentColor;padding:2px 0 2px 10px;margin:10px 0}.claim>*{color:var(--ink)}.claim p{margin:2px 0}
+.ins{background:var(--add)}.rem{background:var(--del)}
+.now{border-color:var(--run)}
+.link{border:0;background:none;padding:0;color:var(--run);text-decoration:underline}
+@media(prefers-reduced-motion:no-preference){.spin{display:inline-block;animation:p 1.2s ease-in-out infinite alternate}@keyframes p{to{opacity:.35}}}
+</style>
+</head>
+<body>
+<header><h1>go-docs-agent</h1>
+<nav aria-label="Views"><button id="v-run">Run</button> <button id="v-runs">All runs</button> <button id="v-compare">Compare</button></nav>
+<label>Run <select id="pick"></select></label><span id="live" class="mut" role="status"></span></header>
+<main id="main"></main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+// All text goes through text nodes, so model output can never become markup.
+function el(tag,attrs,...kids){const e=document.createElement(tag);for(const[k,v]of Object.entries(attrs||{})){if(v==null||v===false)continue;if(k==="on")e.addEventListener("click",v);else if(k==="style")e.style.cssText=v;else e.setAttribute(k,v)}
+ for(const k of kids.flat(9))if(k!=null&&k!==false)e.append(k);return e}
+const api=async(p,q)=>{const r=await fetch(p+"?"+new URLSearchParams(q||{}));const j=await r.json();if(!r.ok)throw Error(j.error);return j};
+const n=x=>Number(x||0).toLocaleString("en"), usd=x=>"$"+Number(x||0).toFixed(x&&x<.01?4:2);
+const dur=s=>{s=Math.max(0,s);if(s<10)return s.toFixed(1)+"s";s=Math.round(s);return s<60?s+"s":s<3600?Math.floor(s/60)+"m "+String(s%60).padStart(2,"0")+"s":Math.floor(s/3600)+"h "+String(Math.floor(s%3600/60)).padStart(2,"0")+"m"};
+const when=t=>t?new Date(t*1000).toLocaleString():"";const clock=t=>new Date(t*1000).toLocaleTimeString();
+const ICON={done:"✓",failed:"✕",interrupted:"!",running:"●",queued:"○",waiting:"◌",skipped:"–"};
+const icon=s=>el("span",{class:s+(s==="running"?" spin":""),title:s,role:"img","aria-label":s},ICON[s]||"?");
+const tag=s=>el("span",{class:"tag "+s.replace(" ","")},s);
+const active=s=>["queued","running","waiting"].includes(s);
+const str=x=>typeof x==="string"?x:JSON.stringify(x,null,2);
+let view="run",runId=null,stepId=null,follow=true,runs=[],cmp=[null,null],cmpData=null,last={},openKeys=new Set(),cache={};
+
+// A <details> that stays open when the page refreshes itself.
+function more(key,title,body){const d=el("details",{open:openKeys.has(key)?"":null},el("summary",null,title));const fill=async()=>{if(d.dataset.full)return;d.dataset.full=1;d.append(...[await body()].flat())};
+ d.addEventListener("toggle",()=>{if(d.open){openKeys.add(key);fill()}else openKeys.delete(key)});if(d.open)fill();return d}
+
+function tiles(r,t,now){return el("div",{class:"tiles"},[
+ [dur((r.finished||now)-r.created),"total time"],[n(t.llm_calls),"model calls"],[n(t.retries),"sent back"],[n(t.tokens_in),"tokens in"],[n(t.tokens_out),"tokens out"],[usd(t.cost),"real cost"],[usd(t.reference_cost),"same tokens on the reference cloud model"]
+ ].map(([a,b])=>el("div",{class:"tile"},el("b",null,a),el("span",null,b))))}
+
+function runView(d,s){
+ const r=d.run,max=Math.max(1,...d.steps.map(x=>x.tokens_in+x.tokens_out));
+ const left=[["routes to describe",d.left.todo_routes],["sections to write",d.left.todo_sections],["waiting for the judge",d.left.to_judge]].filter(x=>x[1].length);
+ return[el("section",{class:"card"},el("h2",null,"Run "+r.id+" ",tag(r.status)),
+   el("p",{class:"mut",style:"margin:0 0 10px"},`${r.target} at ${(d.source_sha||r.base_sha||"").slice(0,7)||"…"}, ${r.model}, started ${when(r.created)}`),tiles(r,d.totals,d.now),
+   r.error&&el("pre",{class:"failed"},r.error),d.pr_url&&el("p",null,"Pull request: "+d.pr_url),
+   d.commits.length?more("commits"+r.id,d.commits.length+" new commits covered",()=>el("pre",null,d.commits.join("\n"))):null),
+  active(r.status)&&el("section",{class:"card now"},el("h2",null,"Right now"),
+   el("p",{style:"margin:0"},d.activity?[icon("running")," ",stepName(d.steps.find(x=>x.id===d.activity.step_id)),": ",d.activity.name," for "+dur(d.now-d.activity.started)]:r.status==="waiting"?"Waiting for something outside the agent. It resumes by itself.":"Between two pieces of work"),
+   d.activity&&el("p",{class:"mut",style:"margin:4px 0 0;overflow-wrap:anywhere"},d.activity.detail),
+   left.map(([k,v])=>el("p",{class:"mut",style:"margin:4px 0 0"},v.length+" "+k+": "+v.join(", ")))),
+  el("div",{class:"cols"},
+   el("div",null,el("section",{class:"card"},el("h2",null,"Steps"),
+     el("p",{class:"mut",style:"margin:0 0 6px"},el("i",{class:"key",style:"background:var(--in);margin-left:0"}),"tokens in",el("i",{class:"key",style:"background:var(--out)"}),"tokens out"),
+     d.steps.map(x=>el("button",{class:"row","aria-pressed":String(x.id===stepId),"data-step":x.id,title:`${n(x.tokens_in)} tokens in, ${n(x.tokens_out)} out`,on:()=>pickStep(x.id)},
+       icon(x.status),el("span",{style:"min-width:0"},stepName(x),x.round>1&&el("span",{class:"mut"},` (round ${x.round})`),el("small",null,x.status==="done"?x.summary:x.error||"")),
+       el("span",{class:"num"},dur((x.ended||d.now)-x.started)),
+       el("span",null,el("span",{class:"bar"},x.tokens_in?el("i",{class:"i",style:`width:${x.tokens_in/max*100}%`}):null,x.tokens_out?el("i",{class:"o",style:`width:${x.tokens_out/max*100}%`}):null),x.llm_calls?el("small",{class:"mut"},n(x.tokens_in+x.tokens_out)):null)))),
+    loops(d)),
+   el("section",{class:"card",id:"detail",style:"scroll-margin-top:8px"},s?stepView(s,r.id):el("p",{class:"mut"},"Choose a step to see its work, logs and tokens.")))]}
+const stepName=x=>x?x.label+(x.item?" · "+x.item:""):"";
+
+function loops(d){const by={};for(const l of d.loops)(by[l.name]=by[l.name]||[]).push(l);
+ const what=k=>k.startsWith("judge ")?"Judge sent back "+k.slice(6):k.startsWith("spec ")?"Spec checks sent back "+k.slice(5):k.startsWith("doc ")?"Doc checks sent back "+k.slice(4):"Unusable answer from "+k;
+ return el("section",{class:"card"},el("h2",null,"Loops"),d.loops.length?Object.entries(by).map(([k,ls])=>more("loop"+d.run.id+k,`${what(k)}, ${ls.length} time${ls.length>1?"s":""}`,()=>ls.map(l=>el("div",null,el("p",{style:"margin:8px 0 0"},`Round ${l.round||1}, ${clock(l.at)} `,el("button",{class:"link",on:()=>pickStep(l.step_id)},"open step")),el("ul",{style:"margin:2px 0"},[l.problems||l.reason].flat().map(p=>el("li",null,str(p)))))))):el("p",{class:"mut",style:"margin:0"},"Nothing was sent back so far."))}
+
+function stepView(d,run){
+ const s=d.step,ev=d.events,llm=ev.filter(e=>e.kind==="llm_call"),verdicts=ev.find(e=>e.data.verdicts);
+ return[el("h2",null,stepName(s)+(s.round>1?` (round ${s.round}) `:" "),tag(s.status)),
+  el("p",{class:"mut",style:"margin:0"},`Started ${clock(s.started)}, took ${dur((s.ended||d.now)-s.started)}`+(s.next_state?`, then ${s.next_state.replace("_"," ")}`:"")),
+  s.summary&&el("p",null,s.summary),s.error&&el("pre",null,s.error),
+  el("h3",null,"Work in this step"),el("ul",{class:"work"},d.work.map(w=>el("li",null,icon(w.status),el("span",{class:w.status==="skipped"?"mut":null},w.label,w.status==="skipped"?" (not needed)":w.times>1?` (${w.times} times)`:""),
+    el("span",{class:"num mut"},w.status==="running"?dur(d.now-d.activity.started):w.seconds?dur(w.seconds):"")))),
+  llm.length?[el("h3",null,"Model calls"),el("div",{class:"scroll"},el("table",null,el("thead",null,el("tr",null,["Try","Tokens in","Tokens out","Thinking","Speed","Time","Reference cost"].map(x=>el("th",null,x)))),
+    el("tbody",null,llm.map(e=>el("tr",null,[e.data.attempt,n(e.tokens_in),n(e.tokens_out),n(e.tokens_reasoning),e.duration?Math.round(e.tokens_out/e.duration)+" tok/s":"",dur(e.duration),usd(e.reference_cost)].map(x=>el("td",null,String(x)))))))),
+    llm.map(e=>more("llm"+run+e.id,`Prompt and answer, try ${e.data.attempt}${e.ok?"":" (not usable)"}`,async()=>{try{const t=cache[run+e.data.transcript]=cache[run+e.data.transcript]||await api("/api/transcript",{run,path:e.data.transcript});return[["Instructions",t.system],["Prompt",t.user],["Answer",t.answer]].map(([a,b])=>[el("h3",null,a),el("pre",null,str(b))]).flat()}catch(x){return el("p",{class:"failed"},x.message)}}))]:null,
+  verdicts?judge(verdicts.data.verdicts,verdicts.data.already_confirmed):null,
+  el("h3",null,"Log"),ev.length?ev.map(e=>logRow(e,run)):el("p",{class:"mut"},"Nothing recorded yet.")].flat()}
+
+function judge(vs,known){const c=k=>vs.filter(v=>v.verdict===k).length,order={disputed:0,"not proven":1,confirmed:2};
+ return[el("h3",null,"What the judge decided"),el("p",{style:"margin:0"},`${c("confirmed")} confirmed, ${c("disputed")} disputed, ${c("not proven")} not proven.${known?` ${known} more were confirmed earlier and have not changed.`:""} Not proven means the judge agreed but its quote is not in the code.`),
+  [...vs].sort((a,b)=>order[a.verdict]-order[b.verdict]||a.id-b.id).map(v=>el("div",{class:"claim "+v.verdict.replace(" ","")},el("p",null,tag(v.verdict)," ",v.text),el("p",{class:"mut"},"Reason: "+v.reason),v.quote&&el("pre",null,v.quote)))]}
+
+function logRow(e,run){const{verdicts,already_confirmed,attempt,transcript,...rest}=e.data;const body=Object.entries(rest).filter(([,v])=>v!==""&&v!=null&&!(Array.isArray(v)&&!v.length)&&!(typeof v==="object"&&!Object.keys(v).length));
+ const head=[el("span",{class:"mut"},clock(e.ts)+" "),icon(e.ok?"done":"failed")," "+e.kind.replace("_"," ")+": "+e.name+(e.duration?` (${dur(e.duration)})`:"")];
+ return body.length?more("log"+run+e.id,head,()=>el("pre",null,body.map(([k,v])=>k+": "+str(v)).join("\n"))):el("div",{style:"padding:3px 0 3px 15px"},head)}
+
+function runsView(){return el("section",{class:"card scroll"},el("h2",null,"All runs"),el("p",{class:"mut",style:"margin:0 0 8px"},"The documented commit is the version of the Go service that was read. It stays the same until someone changes that service."),el("table",{class:"tight"},el("thead",null,el("tr",null,["Run","Status","Why it ran","Documented commit","Result","Started","Time","Model","Calls","Sent back","Tokens in","Tokens out",""].map(x=>el("th",null,x)))),
+ el("tbody",null,runs.map((r,i)=>el("tr",null,[el("button",{class:"link",on:()=>open(r.id)},r.id),tag(r.status),r.why,(r.source_sha||r.base_sha||"").slice(0,7),r.status==="done"?r.result:r.status==="failed"?(r.error||"").split("\n")[0]:"",when(r.created),dur((r.finished||r.updated)-r.created),r.model,n(r.llm_calls),n(r.retries),n(r.tokens_in),n(r.tokens_out),
+  runs[i+1]&&el("button",{title:"Compare with the run before it",on:()=>{cmp=[runs[i+1].id,r.id];cmpData=null;show("compare")}},"Compare")].map(x=>el("td",null,x)))))))}
+
+function compareView(){
+ const sel=i=>{const s=el("select",{"aria-label":i?"Newer run":"Older run"},runs.map(r=>el("option",{value:r.id,selected:r.id===cmp[i]?"":null},r.id+" ("+r.status+")")));s.addEventListener("change",()=>{cmp[i]=s.value;cmpData=null;last={};tick()});return s};
+ const out=[el("section",{class:"card"},el("h2",null,"Compare two runs"),sel(0)," with ",sel(1))];
+ if(!cmpData)return out;const[a,b]=cmpData.runs;
+ for(const x of[a,b])if(active(x.status))out.push(el("p",{class:"waiting"},`Run ${x.id} is not finished, so its numbers and texts are incomplete.`));
+ const delta=(x,y,f)=>{const d=(y||0)-(x||0);return d?(d>0?"+":"−")+f(Math.abs(d)):"same"};
+ const line=(name,x,y,f)=>el("tr",null,el("td",null,name),el("td",{class:"num"},x==null?"not run":f(x)),el("td",{class:"num"},y==null?"not run":f(y)),el("td",{class:"num"},delta(x,y,f)));
+ const table=(h,rows)=>el("div",{class:"scroll"},el("table",null,el("thead",null,el("tr",null,[h,a.id,b.id,"Difference"].map((x,i)=>el("th",{class:i?"num":null},x)))),el("tbody",null,rows)));
+ const time=r=>(r.finished||r.updated)-r.created;
+ out.push(el("section",{class:"card"},el("h2",null,"Totals"),table("",[line("Time",time(a),time(b),dur),...[["Model calls","llm_calls"],["Sent back","retries"],["Tokens in","tokens_in"],["Tokens out","tokens_out"]].map(([l,k])=>line(l,a[k],b[k],n)),line("Reference cost",a.reference_cost,b.reference_cost,usd)])));
+ out.push(el("section",{class:"card"},el("h2",null,"What the model wrote"),cmpData.texts.length?cmpData.texts.map(t=>t.same?el("div",{class:"mut",style:"padding:3px 0 3px 15px"},t.name+": same"):more("diff"+cmp+t.name,`${t.name}: ${t.added} added, ${t.removed} removed`,()=>t.diff.map(l=>el("pre",{class:l[0]==="+"?"ins":l[0]==="-"?"rem":null},l)))):el("p",{class:"mut"},"Neither run has text yet.")));
+ out.push(el("section",{class:"card"},el("h2",null,"Time per step"),table("Step",cmpData.steps.map(s=>line(s.name,s.a&&s.a.seconds,s.b&&s.b.seconds,dur)))));
+ out.push(el("section",{class:"card"},el("h2",null,"Tokens per step"),table("Step",cmpData.steps.filter(s=>(s.a&&s.a.tokens_in)||(s.b&&s.b.tokens_in)).map(s=>line(s.name,s.a&&s.a.tokens_in+s.a.tokens_out,s.b&&s.b.tokens_in+s.b.tokens_out,n)))));
+ return out}
+
+function show(v){view=v;last={};tick()}
+function open(id){runId=id;stepId=null;follow=true;show("run")}
+let jump=false;
+function pickStep(id){stepId=id;follow=false;last={};jump=matchMedia("(max-width:900px)").matches;tick()}
+let busy=false,again=false;
+async function tick(){
+ if(busy){again=true;return}busy=true;
+ try{
+  runs=await api("/api/runs");if(!runId&&runs.length)runId=runs[0].id;
+  for(const v of["run","runs","compare"])$("v-"+v).setAttribute("aria-current",String(v===view));
+  const opts=runs.map(r=>r.id+r.status).join();if($("pick").dataset.o!==opts+runId&&document.activeElement!==$("pick")){$("pick").dataset.o=opts+runId;$("pick").replaceChildren(...runs.map(r=>el("option",{value:r.id,selected:r.id===runId?"":null},r.id+" ("+r.status+")")))}
+  let nodes,sig;
+  if(!runs.length){nodes=el("p",{class:"mut"},"No runs yet. Start one with ./docagent run");sig="none"}
+  else if(view==="runs"){sig=JSON.stringify(runs);nodes=()=>runsView()}
+  else if(view==="compare"){if(!cmp[1])cmp=[(runs[1]||runs[0]).id,runs[0].id];if(!cmpData)cmpData=await api("/api/compare",{a:cmp[0],b:cmp[1]});sig=JSON.stringify([cmp,opts]);nodes=()=>compareView()}
+  else{const d=await api("/api/run",{id:runId});if(follow||!d.steps.some(s=>s.id===stepId))stepId=d.steps.length?d.steps[d.steps.length-1].id:null;
+   const s=stepId?await api("/api/step",{run:runId,id:stepId}):null;
+   sig=active(d.run.status)?Math.random():JSON.stringify([d.run,d.totals,stepId]);nodes=()=>runView(d,s)}
+  if(sig!==last.sig){const y=scrollY,keep=document.activeElement&&document.activeElement.dataset.step;const inner=[...document.querySelectorAll("#detail pre")].map(p=>p.scrollTop);
+   $("main").replaceChildren(...[typeof nodes==="function"?nodes():nodes].flat(9).filter(Boolean));last={sig};scrollTo(0,y);if(jump){jump=false;$("detail").scrollIntoView()}
+   setTimeout(()=>document.querySelectorAll("#detail pre").forEach((p,i)=>{if(inner[i])p.scrollTop=inner[i]}),0);if(keep){const b=document.querySelector(`[data-step="${keep}"]`);if(b)b.focus({preventScroll:true})}}
+  const cur=runs.find(r=>active(r.status));$("live").replaceChildren(cur?"Working on "+cur.id:"Idle",view==="run"&&!follow&&cur&&cur.id===runId?el("button",{style:"margin-left:10px",on:()=>{follow=true;last={};tick()}},"Follow the current step"):"");
+ }catch(e){$("live").textContent="Cannot load: "+e.message}
+ finally{busy=false;if(again){again=false;tick()}}}
+$("v-run").onclick=()=>show("run");$("v-runs").onclick=()=>show("runs");$("v-compare").onclick=()=>show("compare");$("pick").onchange=e=>{open(e.target.value);$("pick").blur()};
+tick();setInterval(()=>{if(!document.hidden&&!String(getSelection()))tick()},2000);
+</script>
+</body>
+</html>

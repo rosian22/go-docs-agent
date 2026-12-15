@@ -1,0 +1,139 @@
+# Architecture
+
+## The whole system
+
+```mermaid
+flowchart TB
+  you["You<br/>./docagent and a web browser"]
+  original[("Original repo<br/>read only")]
+  fork[("Your fork")]
+  llm["Language model server<br/>any OpenAI-compatible API"]
+  env["local.env<br/>connections, settings, secrets"]
+
+  subgraph host["Docker host"]
+    subgraph container["Container: agent serve"]
+      machine["State machine"]
+      steps["Steps<br/>Go tools, checks, model calls"]
+    end
+    ui["Container: ui<br/>read-only web page, no secrets"]
+    volume[("Volume /data<br/>agent.db, traces, workspaces")]
+  end
+
+  you -->|starts and watches| machine
+  env --> container
+  you -->|looks at runs| ui
+  volume -->|read only| ui
+  machine -->|runs one step at a time| steps
+  machine <-->|state and trace| volume
+  original -->|new commits| steps
+  fork -->|clone| steps
+  steps <-->|prompts and JSON answers| llm
+  steps -->|docagent/* branch and pull request| fork
+```
+
+## One run
+
+```mermaid
+flowchart TB
+  prepare["Clone the fork<br/>new commits? baseline build and tests"]
+  extract["Extract facts<br/>Go type checker to facts.json"]
+  detect["Detect changes<br/>which routes and sections are affected"]
+  analyse["API analyst<br/>one call per route"]
+  render["Render annotations<br/>swag comments, swag init"]
+  spec{"Spec checks<br/>facts, swagger, live service"}
+  write["Doc writer<br/>one call per section"]
+  doc{"Doc checks<br/>citations, numbers, names, coverage"}
+  judge{"Judge<br/>one call per route and section"}
+  assemble["Assemble docs<br/>links, tables, diagrams, examples"]
+  gates{"Final gates<br/>build, vet, test, code unchanged"}
+  publish["Commit and open PR"]
+  stop(["Stop, nothing published"])
+  idle(["Done, nothing to do"])
+
+  prepare --> extract --> detect --> analyse --> render --> spec
+  prepare -. no new commits .-> idle
+  spec -- wrong, up to 2 times --> analyse
+  spec -- still wrong --> stop
+  spec -- correct --> write --> doc
+  doc -- wrong, up to 2 times --> write
+  doc -- still wrong: remove the statement --> judge
+  doc -- correct --> judge
+  judge -- section disputed, up to 2 times --> write
+  judge -- route disputed, up to 2 times --> analyse
+  judge --> assemble --> gates
+  gates -- fail --> stop
+  gates -- pass --> publish
+
+  classDef model fill:#EEEDFE,stroke:#534AB7,color:#26215C
+  classDef check fill:#E1F5EE,stroke:#0F6E56,color:#04342C
+  class analyse,write,judge model
+  class spec,doc,gates check
+```
+
+Purple steps call the model. Green steps decide. Everything else is plain code.
+
+After the last retry:
+
+- A route that still contradicts the code or the running service stops the run.
+- A statement in the docs that fails a check by code is removed and listed in the pull request.
+- A claim the judge still disputes is kept and listed in the pull request, for a person to decide.
+
+## What each step sees and does
+
+| Step | Sees | Produces | Tools |
+|---|---|---|---|
+| Clone the fork | Fork, original repo, last result | Working copy, list of new commits | git, go |
+| Extract facts | All Go code | `facts.json`: routes, params, error codes, JSON schemas, env vars, symbols | `gofacts` (our Go program) |
+| Detect changes | Hash of the code behind each route and section | To-do list | none |
+| API analyst | One route: its facts and only the code it reaches | Summary, defaults, limits, allowed values, causes of errors | model |
+| Render annotations | Facts and specs | swag comments, `swagger.json`, `swagger.yaml` | swag, gofmt, `gofacts guard` |
+| Spec checks | Facts, specs, swagger, the running service | Problems per route, example answers, special cases such as an empty or wrong value | go, HTTP |
+| Doc writer | One section's brief, the code for it and the special cases | Short blocks of text, each citing code | model |
+| Doc checks | Blocks, cited code, facts | Problems per section | none |
+| Judge | Single sentences about one route or section, its code and the special cases, but not the citations | Supported or not, with a quote and a reason | model |
+| Assemble docs | Blocks, facts, recorded answers | Markdown files | `gofacts` |
+| Final gates | Clean code and result | Pass or fail | go, `gofacts guard` |
+| Commit and open PR | Result | Branch, patch, pull request | git, GitHub API |
+
+## How new commits are found
+
+```mermaid
+flowchart LR
+  a{"Ask GitHub: commits newer than<br/>the last documented one?"}
+  a -- no --> z["Stop. One second, no tokens"]
+  a -- yes --> b["List commits and diff"]
+  b --> c["Hash the code each route<br/>and section depends on"]
+  c --> d["Analyst and writer get the old text<br/>and the diff, and return edits"]
+  d --> e["Judge only new sentences and<br/>sentences about changed code"]
+```
+
+The last documented commit is saved in `docs/docagent.json`, next to the docs, and in the agent's volume. The volume copy matters while a pull request is still open.
+
+Commits decide **whether** to work. Hashes decide **what** to redo, because a diff alone is misleading: a change to `UnitPrice()` in `pricing.go` touches no handler, yet it changes the answers of two routes.
+
+## Why the model cannot invent an endpoint
+
+1. The answer's JSON schema lists the allowed parameter names, status codes, error codes and citation keys. The server enforces it while the model writes.
+2. Code writes the Go comments from that JSON. The model never edits a file.
+3. The spec is compared with the facts, then with the running service.
+4. Every statement in the docs must cite code that exists. Its numbers and code names must appear there.
+
+## Code map
+
+| Path | Purpose |
+|---|---|
+| `agent/machine.py` | The states, in order. Start reading here |
+| `agent/store.py` | Runs, steps and trace in SQLite |
+| `agent/analyst.py` | Analyst prompt, schema and static checks |
+| `agent/probe.py` | Starts the service and tests every claim |
+| `agent/writer.py` | Doc sections, writer and judge prompts, doc checks |
+| `agent/annotate.py`, `agent/render.py` | Go comments and Markdown, written by code |
+| `agent/publish.py` | Commit, push and pull request, with the safety rules |
+| `agent/text.py` | Sentence splitting and quote matching |
+| `agent/llm.py` | Model client. Swap providers here |
+| `agent/ui.py`, `agent/ui.html` | The read-only web page |
+| `agent/work.py` | What each step is made of, for the web page |
+| `agent/report.py` | Status, `trace.jsonl`, `summary.md`, pull request text |
+| `tools/gofacts/` | Go program: fact extractor and the "only comments changed" guard |
+| `tests/` | Tests with a scripted model and a small Go service |
+| `evals/judge_eval.py` | Measures how many planted errors the judge catches |
