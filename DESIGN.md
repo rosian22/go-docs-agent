@@ -2,7 +2,7 @@
 
 ## The flow
 
-A fixed pipeline with three narrow model roles, not a free-roaming agent. The work is known in advance, so plain code decides what happens next. The model does only what needs judgement: explain code, and check explanations. On an update, one extra short call summarises what changed in the docs, about 10 seconds. Diagrams: [docs/architecture.md](docs/architecture.md).
+A fixed pipeline with three narrow model roles, not a free-roaming agent. The work is known in advance, so plain code decides what happens next. The model only explains code and checks explanations. On an update, one extra short call summarises what changed. Diagrams: [docs/architecture.md](docs/architecture.md).
 
 ```
 clone > facts > changes > ANALYST > annotations + swag > spec checks > WRITER > doc checks > JUDGE > assemble > gates > summary > PR
@@ -16,7 +16,7 @@ clone > facts > changes > ANALYST > annotations + swag > spec checks > WRITER > 
 | Writer | Per section: short statements, each citing code | none, same |
 | Judge | Per route and section: is each statement true? Must point to the code that proves it | none, same |
 
-Each role can use its own model: local, OpenAI or Anthropic.
+All three use Claude Haiku 5.5 by default. Each can use its own model: Anthropic, OpenAI or local.
 
 The roles have no tools on purpose. Code gathers the context and applies the answers, so each call is small, repeatable and easy to trace. The tools belong to the pipeline: a Go type-checker program (`gofacts`), `swag`, `go`, `git` and an HTTP prober.
 
@@ -26,9 +26,9 @@ The roles have no tools on purpose. Code gathers the context and applies the ans
 
 ## Context strategy
 
-- **Analyst:** one route's facts and only the functions, types and constants its handler reaches. About 500 to 2,600 tokens.
-- **Writer:** the code relevant to one section, selected by rules, plus a list of things it must mention. On an update it also gets the existing text and the diff, and returns only edits. That keeps unchanged text unchanged. The analyst does the same for a changed route.
-- **Judge:** single sentences, the same code and the live answers, but not the citations, so it cannot simply agree with them. Sentences confirmed in an earlier run are skipped while they and the code they cite are unchanged.
+- **Analyst:** one route's facts and only the functions, types and constants its handler reaches, also through interfaces.
+- **Writer:** the code relevant to one section, selected by rules, plus a list of things it must mention. On an update it also gets the existing text and the diff, and returns only edits. The analyst does the same for a changed route.
+- **Judge:** a quick check, then a full one with quote and reason where there is a doubt. It gets single sentences, the same code and the live answers, but not the citations, so it cannot simply agree with them. Sentences it confirmed before are skipped while they and their code are unchanged.
 - **Retries:** the previous answer and the exact failed checks.
 
 ## Verification
@@ -40,38 +40,36 @@ The roles have no tools on purpose. Code gathers the context and applies the ans
 | Routes, params, statuses, error codes and fields in the swagger equal the code | |
 | Defaults, limits and allowed values, tested on the running service, including one below and one above each limit | |
 | Every answer of the service matches both the swagger and the Go types | |
-| Docs: citations exist; numbers and code names appear in the cited code; required topics are covered; links work | |
+| Docs: citations exist; numbers and code names appear in the cited code; required topics are covered, including every call to another system; no claims about what the tests cover; links work | |
 
 Writer and judge are the same model, so agreement is not proof. Three things make the judge useful anyway:
 
 - A "supported" verdict counts only with a real line or quote from the code.
-- It judges one sentence at a time and sees what the running service really answered. Our first version judged whole paragraphs, and reading its output by hand we found three false half-sentences it had accepted, such as "defaults to RON if empty *or invalid*".
-- We measure it. On 43 claims about catalog-poc it caught 23 of 23 false ones, including those it had missed, and accepted 18 of 20 true ones (`evals/judge_eval.py`).
+- It judges one sentence at a time and sees what the running service really answered. Judging whole paragraphs let false half-sentences through.
+- We measure it. On 43 claims about catalog-poc, Haiku caught 22 of 23 false ones and accepted 17 of 20 true ones (`evals/judge_eval.py`). Real mistakes are harder: of 11 we found by reading one finished document, it caught 2. The checks by code carry the weight.
 
-The judge was also the slowest part, 57% of a full run. It now does a quick check with only a line number per sentence, and a full check with quote and reason only where the quick one has a doubt.
+**What an update redoes** is decided by a hash of the code behind each route and page, not by the Swagger file. So a new outside service behind an unchanged API still updates the docs. We tested that twice: the diagram, addresses, timeouts and fallbacks were all picked up. Code that no page was written from is listed in the pull request.
 
 ## Decisions
 
 - **Python, no agent framework.** The flow is a fixed graph of 13 states. A framework would hide the two things that matter here: the transitions and the trace.
-- **A small Go program for facts.** Go's own type checker follows `writeError()` wrappers, `Specs: p.Specs` copies and constants. Regular expressions or the model would guess.
-- **A local model (Qwen3.6 35B A3B, 4-bit).** Good enough because the checks are strict. Thinking is off: it was 3 to 7 times slower and no more accurate in a small comparison (one route, one section and 24 judge claims).
+- **A small Go program for facts.** Go's own type checker follows `writeError()` wrappers, `Specs: p.Specs` copies and constants. Regular expressions would guess.
+- **Claude Haiku 5.5 as the default.** About 2 minutes and 3 cents per full run, and the most accurate of the cheap models we tried. A local Qwen3.6 35B is free and keeps the code on your network, but takes about 15 minutes and makes more mistakes. Thinking is off: slower, and no more accurate in a small test.
 - **Swagger 2.0 with swag v1**, the stable release. It has no `oneOf`, so the three shapes of `specs` are in an `x-field-variants` extension and in the docs.
-- **No extra route.** "Only comments changed" can be proven. Serving the spec would need a code change for little benefit in a POC.
-- **Comments only, no struct tags.** `enums:` tags would be more standard, but tags are code. Allowed values are in field comments instead.
+- **Comments only: no extra route, no struct tags.** "Only comments changed" can be proven. Serving the spec or adding `enums:` tags would change code, so allowed values are in field comments instead.
 - **`docs/docagent.json`** stores the last documented commit, hashes and generated comments, so any machine can continue from the repo alone.
 
 ## Known limitations
 
-- A wrong explanation with a valid citation is caught only by the judge, and its test is small: 43 claims, one service, and we tuned the judge on some of them. After one run the judge had confirmed every statement, but a separate review of all 190 sentences found 4 wrong and 7 imprecise: 94% fully right. The worst said there is no health check, because writer and judge were not shown the router. Both now get complete lists of routes, settings, error codes and tests. That fixed this one, and the next run scored 95%. The other three wrong sentences passed the judge again.
-- An update is not fast yet. Small commits took 8 to 12 minutes with the local model, against 13 to 17 for a full run. One new query parameter took 11.5, because it touches most sections and the model answers one call at a time.
-- The extractor knows `net/http` with constant route patterns. Chi, Gin or generated routers need an adapter.
-- Only GET routes are probed. Request bodies are extracted but their limits are not tested.
-- Error codes are recognised by a helper parameter named `code`.
-- If the fork and the original change the same lines, the run stops and asks for a manual merge.
+- **The prose is not 100% right.** A wrong explanation with a valid citation is caught only by the judge, which misses most. Of the 133 sentences in the example run, 1 is wrong and 4 are imprecise: 96% fully right. The local model scored 93%. One strict reading of one run each, not an independent review. The usual mistake is too general: "errors use one JSON shape" forgets the router's own plain-text 404 and 405.
+- The wording differs between runs. The facts and checks do not. An update can take as long as a full run when most pages use the changed code.
+- With a cloud model, the source code goes to its provider. The service runs for real while it is tested. If it calls other systems, so do our probes.
+- The extractor knows `net/http` with constant route patterns. Chi, Gin or generated routers need an adapter. Only GET routes are probed; limits of request bodies are not tested.
+- Error codes are recognised by a helper parameter named `code`. If the fork and the original change the same lines, a person has to merge.
 
 ## With one more week
 
-- **Is it good, not just valid?** A question set a new engineer should be able to answer from the docs alone ("what does `qty=11` return?"), answered by a model that sees only the docs and scored against the running service. Plus a mutation set: 20 scripted code changes, measuring whether the docs follow.
-- **500k-line monorepo:** facts per package with a cache, one run per service, package summaries as context instead of full source. Change detection already limits model calls to what changed.
+- **Is it good, not just valid?** A question set a new engineer should be able to answer from the docs alone ("what does `qty=11` return?"), answered by a model that sees only the docs. Plus 20 scripted code changes, measuring whether the docs follow.
+- **500k-line monorepo:** facts per package with a cache, one run per service, package summaries as context instead of full source.
 - **Every merge request:** the checks by code run as a fast CI gate without a model. The agent runs after merge, or on request, and proposes the docs update.
 - A second model as judge, OpenTelemetry export, and swag v2 (OpenAPI 3.1) once it is stable.

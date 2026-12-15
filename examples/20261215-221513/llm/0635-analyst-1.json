@@ -1,0 +1,30 @@
+{
+  "system": "You describe one route of a Go HTTP service for its API reference. You get the facts a parser found and the source code of everything the route uses.\n\nRules:\n- Describe what the code does, not what it should do. If the code does not show something, leave it out.\n- List exactly the parameters and responses in the facts. Do not add or drop any.\n- A parameter that has a default is never wrong by being missing. Do not write \"missing\" in when, unless the code refuses a missing value.\n- default is the value the code uses when the parameter is missing, as a string. null if there is none.\n- enum holds the allowed values, spelled as in the code. Empty if any value is accepted.\n- minimum and maximum come from the checks in the code. null if there is no such limit.\n- type is what the code parses the value into, so a value parsed with strconv.Atoi is an integer.\n- evidence is exactly ONE line copied from the source, unchanged. Never join lines with ; and never shorten with \"...\". For a parameter, copy the line that checks or parses it.\n- Give the unit of amounts as the caller sees it in the response, not the unit used inside the code.\n- Mention behaviour a caller would not guess: letter case, empty values, rounding, when an optional field appears, which check runs first.\n- Write short, plain English sentences.",
+  "user": "Route: GET /healthz\n\nFacts from the parser:\n\n{\n \"params\": [],\n \"responses\": [\n  {\n   \"status\": 200,\n   \"error_code\": null,\n   \"body\": \"httpapi.HealthResponse\"\n  }\n ]\n}\n\nSource code:\n\n### internal/httpapi/handlers.go#handlers\ntype handlers struct {\n\tstore *catalog.Store\n}\n\n### internal/httpapi/handlers.go#handlers.healthz\nfunc (h *handlers) healthz(w http.ResponseWriter, _ *http.Request) {\n\twriteJSON(w, http.StatusOK, HealthResponse{Status: \"ok\"})\n}\n\n### internal/httpapi/responses.go#HealthResponse\ntype HealthResponse struct {\n\tStatus string `json:\"status\"`\n}\n\n### internal/httpapi/responses.go#writeJSON\nfunc writeJSON(w http.ResponseWriter, status int, v any) {\n\tw.Header().Set(\"Content-Type\", \"application/json; charset=utf-8\")\n\tw.WriteHeader(status)\n\t// The status line is already sent; an encoding error cannot be reported to the client.\n\t_ = json.NewEncoder(w).Encode(v)\n}\n\nDescribe this route. summary is at most 10 words. description is 1 to 4 sentences.",
+  "answer": {
+    "summary": "Reports that the service is up.",
+    "description": "Takes no parameters and always returns HTTP 200 with a JSON body containing the status field set to \"ok\". The handler does not check the store or any other dependency, so the response does not confirm that the catalog is reachable. The Content-Type header is set to \"application/json; charset=utf-8\".",
+    "params": [],
+    "responses": [
+      {
+        "status": 200,
+        "error_code": null,
+        "when": "Always, because the handler writes status 200 with body {\"status\":\"ok\"} regardless of the request.",
+        "evidence": "writeJSON(w, http.StatusOK, HealthResponse{Status: \"ok\"})"
+      }
+    ]
+  },
+  "error": null,
+  "usage": {
+    "tokens_in": 1638,
+    "tokens_out": 220,
+    "tokens_reasoning": 0,
+    "served_by": "anthropic/claude-haiku-5.5 by Anthropic",
+    "finish": "stop",
+    "cost": 0.0002738,
+    "duration": 2.5780439376831055,
+    "role": "analyst",
+    "provider": "openrouter",
+    "reference_cost": 0.010952
+  }
+}

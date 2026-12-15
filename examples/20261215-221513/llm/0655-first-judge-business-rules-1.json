@@ -1,0 +1,183 @@
+{
+  "system": "You check documentation against source code. You did not write it, and you should expect mistakes.\n\nFor each numbered claim, read the source and decide:\n- supported: the source shows that every part of the claim is true.\n- unsupported: any part is wrong, even one word such as \"missing\", \"invalid\", \"always\" or \"only\", or the source does not show it. Say which part and what the code really does.\nThe source is only a part of the service. Not seeing something there does not prove that it does not exist. A claim that something is missing, not defined or not tested is supported only if the complete lists or the code itself prove it. The lists are complete: if a claim says that something on them does not exist, it is unsupported.\nCheck direction and order carefully: rounding up or down, which check runs first, > or >=, before or after conversion, always or only sometimes. Check units too: an amount in a response is in the currency itself, even if the code calculates in minor units.\nEvery line starts with its number. line is the number of the one line that decides the matter.\nreason: for an unsupported claim, one short sentence that says what the code really does. For a supported claim, leave it empty (\"\").",
+  "user": "Source code:\n\n### internal/catalog/pricing.go#Convert\n1: // Convert turns an amount in RON bani into the target currency, rounded half\n2: // away from zero to the currency's display precision.\n3: func Convert(bani int64, to Currency) float64 {\n4: \tscale := math.Pow10(fractionDigits[to])\n5: \treturn math.Round(float64(bani)/100*fxRates[to]*scale) / scale\n6: }\n\n### internal/catalog/pricing.go#Currency\n7: type Currency string\n\n### internal/catalog/pricing.go#EUR\n8: \tEUR Currency = \"EUR\"\n\n### internal/catalog/pricing.go#HUF\n9: \tHUF Currency = \"HUF\"\n\n### internal/catalog/pricing.go#ParseCurrency\n10: // ParseCurrency accepts a currency code in any letter case.\n11: func ParseCurrency(s string) (Currency, error) {\n12: \tc := Currency(strings.ToUpper(strings.TrimSpace(s)))\n13: \tif _, ok := fxRates[c]; !ok {\n14: \t\treturn \"\", fmt.Errorf(\"unsupported currency %q\", s)\n15: \t}\n16: \treturn c, nil\n17: }\n\n### internal/catalog/pricing.go#RON\n18: \tRON Currency = \"RON\"\n\n### internal/catalog/pricing.go#fractionDigits\n19: // fractionDigits is the display precision of each currency.\n20: var fractionDigits = map[Currency]int{\n21: \tRON: 2,\n22: \tEUR: 2,\n23: \tHUF: 0,\n24: }\n\n### internal/catalog/pricing.go#fxRates\n25: // fxRates are indicative rates, in units of the currency for 1 RON.\n26: // They are fixed for the PoC.\n27: var fxRates = map[Currency]float64{\n28: \tRON: 1,\n29: \tEUR: 0.2012,\n30: \tHUF: 79.45,\n31: }\n\n### internal/catalog/product.go#ApparelSpecs\n32: type ApparelSpecs struct {\n33: \tSizes    []string `json:\"sizes\"`\n34: \tColor    string   `json:\"color\"`\n35: \tMaterial string   `json:\"material\"`\n36: }\n\n### internal/catalog/product.go#BookSpecs\n37: type BookSpecs struct {\n38: \tAuthor   string `json:\"author\"`\n39: \tPages    int    `json:\"pages\"`\n40: \tISBN     string `json:\"isbn\"`\n41: \tLanguage string `json:\"language\"`\n42: \tFormat   string `json:\"format\"` // paperback, hardcover or ebook\n43: }\n\n### internal/catalog/product.go#LaptopSpecs\n44: type LaptopSpecs struct {\n45: \tBrand          string  `json:\"brand\"`\n46: \tCPU            string  `json:\"cpu\"`\n47: \tRAMGB          int     `json:\"ram_gb\"`\n48: \tStorageGB      int     `json:\"storage_gb\"`\n49: \tScreenInches   float64 `json:\"screen_inches\"`\n50: \tWarrantyMonths int     `json:\"warranty_months\"`\n51: }\n\n### internal/catalog/product.go#Product\n52: // Product is a catalog entry. Money is kept in RON minor units (bani) so that\n53: // discounts and totals are computed on integers; conversion to other\n54: // currencies happens only when a response is built.\n55: type Product struct {\n56: \tID              int\n57: \tSlug            string\n58: \tName            string\n59: \tDescription     string\n60: \tCategory        Category\n61: \tPriceMinor      int64 // list price in RON bani\n62: \tDiscountPercent int   // 0 when the product is not on promotion\n63: \tStock           int\n64: \tRating          float64\n65: \tSpecs           any // LaptopSpecs, BookSpecs or ApparelSpecs, depending on Category\n66: }\n\n### internal/catalog/product.go#Product.UnitPrice\n67: // UnitPrice is the price of one unit in RON bani after the discount.\n68: // Integer division rounds the discounted price down.\n69: func (p Product) UnitPrice() int64 {\n70: \tif p.DiscountPercent <= 0 {\n71: \t\treturn p.PriceMinor\n72: \t}\n73: \treturn p.PriceMinor * int64(100-p.DiscountPercent) / 100\n74: }\n\n### internal/catalog/store.go#ErrNotFound\n75: var ErrNotFound = errors.New(\"product not found\")\n\n### internal/catalog/store.go#Store\n76: // Store is a read-only, in-memory catalog. Nothing mutates it after\n77: // construction, so it is safe for concurrent use.\n78: type Store struct {\n79: \tproducts []Product\n80: }\n\n### internal/catalog/store.go#Store.Get\n81: func (s *Store) Get(id int) (Product, error) {\n82: \tfor _, p := range s.products {\n83: \t\tif p.ID == id {\n84: \t\t\treturn p, nil\n85: \t\t}\n86: \t}\n87: \treturn Product{}, ErrNotFound\n88: }\n\n### internal/catalog/store.go#Store.List\n89: // List returns every product, ordered by ID.\n90: func (s *Store) List() []Product {\n91: \treturn slices.Clone(s.products)\n92: }\n\n### internal/httpapi/handlers.go#defaultQty\n93: \tdefaultQty = 1\n\n### internal/httpapi/handlers.go#handlers\n94: type handlers struct {\n95: \tstore *catalog.Store\n96: }\n\n### internal/httpapi/handlers.go#handlers.healthz\n97: func (h *handlers) healthz(w http.ResponseWriter, _ *http.Request) {\n98: \twriteJSON(w, http.StatusOK, HealthResponse{Status: \"ok\"})\n99: }\n\n### internal/httpapi/handlers.go#handlers.index\n100: func (h *handlers) index(w http.ResponseWriter, _ *http.Request) {\n101: \tproducts := h.store.List()\n102: \tresp := IndexResponse{\n103: \t\tCount:    len(products),\n104: \t\tProducts: make([]ProductSummary, 0, len(products)),\n105: \t}\n106: \tfor _, p := range products {\n107: \t\tresp.Products = append(resp.Products, ProductSummary{\n108: \t\t\tID:       p.ID,\n109: \t\t\tSlug:     p.Slug,\n110: \t\t\tName:     p.Name,\n111: \t\t\tCategory: string(p.Category),\n112: \t\t\tPrice:    money(p.UnitPrice(), catalog.RON),\n113: \t\t\tInStock:  p.Stock > 0,\n114: \t\t\tURL:      fmt.Sprintf(\"/products/%d\", p.ID),\n115: \t\t})\n116: \t}\n117: \twriteJSON(w, http.StatusOK, resp)\n118: }\n\n### internal/httpapi/handlers.go#handlers.product\n119: func (h *handlers) product(w http.ResponseWriter, r *http.Request) {\n120: \tid, err := strconv.Atoi(r.PathValue(\"id\"))\n121: \tif err != nil || id < 1 {\n122: \t\twriteError(w, http.StatusBadRequest, \"invalid_id\", \"id must be a positive integer\")\n123: \t\treturn\n124: \t}\n\n125: \tquery := r.URL.Query()\n\n126: \tcurrency := catalog.RON\n127: \tif raw := query.Get(\"currency\"); raw != \"\" {\n128: \t\tif currency, err = catalog.ParseCurrency(raw); err != nil {\n129: \t\t\twriteError(w, http.StatusBadRequest, \"invalid_currency\", \"currency must be one of RON, EUR, HUF\")\n130: \t\t\treturn\n131: \t\t}\n132: \t}\n\n133: \tqty := defaultQty\n134: \tif raw := query.Get(\"qty\"); raw != \"\" {\n135: \t\tif qty, err = strconv.Atoi(raw); err != nil || qty < 1 || qty > maxQty {\n136: \t\t\twriteError(w, http.StatusBadRequest, \"invalid_qty\", fmt.Sprintf(\"qty must be an integer between 1 and %d\", maxQty))\n137: \t\t\treturn\n138: \t\t}\n139: \t}\n\n140: \tp, err := h.store.Get(id)\n141: \tif errors.Is(err, catalog.ErrNotFound) {\n142: \t\twriteError(w, http.StatusNotFound, \"product_not_found\", fmt.Sprintf(\"product %d does not exist\", id))\n143: \t\treturn\n144: \t}\n145: \tif err != nil {\n146: \t\twriteError(w, http.StatusInternalServerError, \"internal\", \"internal server error\")\n147: \t\treturn\n148: \t}\n\n149: \tunit := p.UnitPrice()\n150: \tresp := ProductResponse{\n151: \t\tID:          p.ID,\n152: \t\tSlug:        p.Slug,\n153: \t\tName:        p.Name,\n154: \t\tDescription: p.Description,\n155: \t\tCategory:    string(p.Category),\n156: \t\tUnitPrice:   money(unit, currency),\n157: \t\tQuantity:    qty,\n158: \t\tTotal:       money(unit*int64(qty), currency),\n159: \t\tStock:       p.Stock,\n160: \t\tAvailable:   p.Stock >= qty,\n161: \t\tRating:      p.Rating,\n162: \t\tSpecs:       p.Specs,\n163: \t}\n164: \tif p.DiscountPercent > 0 {\n165: \t\tlist := money(p.PriceMinor, currency)\n166: \t\tresp.ListPrice = &list\n167: \t\tresp.DiscountPercent = p.DiscountPercent\n168: \t}\n169: \twriteJSON(w, http.StatusOK, resp)\n170: }\n\n### internal/httpapi/handlers.go#maxQty\n171: \tmaxQty     = 10\n\n### internal/httpapi/handlers.go#money\n172: func money(bani int64, c catalog.Currency) Money {\n173: \treturn Money{Amount: catalog.Convert(bani, c), Currency: string(c)}\n174: }\n\n### internal/httpapi/responses.go#ErrorBody\n175: type ErrorBody struct {\n176: \tCode    string `json:\"code\"`\n177: \tMessage string `json:\"message\"`\n178: }\n\n### internal/httpapi/responses.go#ErrorResponse\n179: type ErrorResponse struct {\n180: \tError ErrorBody `json:\"error\"`\n181: }\n\n### internal/httpapi/responses.go#HealthResponse\n182: type HealthResponse struct {\n183: \tStatus string `json:\"status\"`\n184: }\n\n### internal/httpapi/responses.go#IndexResponse\n185: type IndexResponse struct {\n186: \tCount    int              `json:\"count\"`\n187: \tProducts []ProductSummary `json:\"products\"`\n188: }\n\n### internal/httpapi/responses.go#Money\n189: type Money struct {\n190: \tAmount   float64 `json:\"amount\"`\n191: \tCurrency string  `json:\"currency\"`\n192: }\n\n### internal/httpapi/responses.go#ProductResponse\n193: type ProductResponse struct {\n194: \tID              int     `json:\"id\"`\n195: \tSlug            string  `json:\"slug\"`\n196: \tName            string  `json:\"name\"`\n197: \tDescription     string  `json:\"description\"`\n198: \tCategory        string  `json:\"category\"`\n199: \tUnitPrice       Money   `json:\"unit_price\"`\n200: \tListPrice       *Money  `json:\"list_price,omitempty\"`\n201: \tDiscountPercent int     `json:\"discount_percent,omitempty\"`\n202: \tQuantity        int     `json:\"quantity\"`\n203: \tTotal           Money   `json:\"total\"`\n204: \tStock           int     `json:\"stock\"`\n205: \tAvailable       bool    `json:\"available\"`\n206: \tRating          float64 `json:\"rating\"`\n207: \tSpecs           any     `json:\"specs\"`\n208: }\n\n### internal/httpapi/responses.go#ProductSummary\n209: type ProductSummary struct {\n210: \tID       int    `json:\"id\"`\n211: \tSlug     string `json:\"slug\"`\n212: \tName     string `json:\"name\"`\n213: \tCategory string `json:\"category\"`\n214: \tPrice    Money  `json:\"price\"`\n215: \tInStock  bool   `json:\"in_stock\"`\n216: \tURL      string `json:\"url\"`\n217: }\n\n### internal/httpapi/responses.go#writeError\n218: func writeError(w http.ResponseWriter, status int, code, message string) {\n219: \twriteJSON(w, status, ErrorResponse{Error: ErrorBody{Code: code, Message: message}})\n220: }\n\n### internal/httpapi/responses.go#writeJSON\n221: func writeJSON(w http.ResponseWriter, status int, v any) {\n222: \tw.Header().Set(\"Content-Type\", \"application/json; charset=utf-8\")\n223: \tw.WriteHeader(status)\n224: \t// The status line is already sent; an encoding error cannot be reported to the client.\n225: \t_ = json.NewEncoder(w).Encode(v)\n226: }\n\nComplete lists from a parser, and answers observed on the running service:\n227: - complete list of routes: GET /, GET /healthz, GET /products/{id}\n228: - complete list of environment variables: PORT\n229: - complete list of error codes: internal, invalid_currency, invalid_id, invalid_qty, product_not_found\n230: - complete list of calls to other systems and third-party libraries: none\n231: - order of every request: logRequests, then recoverPanics, then the router, then the handler\n232: - HEAD on a GET route: HEAD / -> 200\n233: - HEAD on a GET route: HEAD /healthz -> 200\n234: - HEAD on a GET route: HEAD /products/1 -> 200\n235: - `id` is well formed but unknown: GET /products/1000000 -> 404 product_not_found\n236: - `currency` is left out: GET /products/1 -> 200\n237: - `currency` is empty: GET /products/1?currency= -> 200\n238: - `currency` is invalid: GET /products/1?currency=zzz-invalid -> 400 invalid_currency\n239: - `currency` is in the other letter case: GET /products/1?currency=huf -> 200\n240: - `currency` has spaces around it: GET /products/1?currency=%20HUF%20 -> 200\n241: - `qty` is left out: GET /products/1 -> 200\n242: - `qty` is empty: GET /products/1?qty= -> 200\n243: - `qty` is invalid: GET /products/1?qty=zzz-invalid -> 400 invalid_qty\n244: - `qty` is one below the minimum: GET /products/1?qty=0 -> 400 invalid_qty\n245: - `qty` is one above the maximum: GET /products/1?qty=11 -> 400 invalid_qty\n246: - `id` is malformed and `currency` is invalid: GET /products/zzz-invalid?currency=zzz-invalid -> 400 invalid_id\n247: - `id` is malformed and `qty` is invalid: GET /products/zzz-invalid?qty=zzz-invalid -> 400 invalid_id\n248: - `id` is unknown and `currency` is invalid: GET /products/1000000?currency=zzz-invalid -> 400 invalid_currency\n249: - `id` is unknown and `qty` is invalid: GET /products/1000000?qty=zzz-invalid -> 400 invalid_qty\n250: - `currency` is invalid and `qty` is invalid: GET /products/1?currency=zzz-invalid&qty=zzz-invalid -> 400 invalid_currency\n\nClaims. An empty line starts a new paragraph, so \"it\" refers to the claim above.\n1. `UnitPrice` applies the discount with integer division, so the discounted price is rounded down to a whole bani.\n2. When `DiscountPercent` is 0 or less, the list price is returned unchanged.\n\n3. The supported currencies are RON, EUR and HUF.\n4. `ParseCurrency` trims spaces and converts the code to upper case, so `huf` and ` HUF ` are both accepted.\n\n5. The fixed indicative rates are 1 RON = 0.2012 EUR and 1 RON = 79.45 HUF.\n6. RON is always 1.\n\n7. Conversion divides the bani amount by 100 to get RON, multiplies by the rate, and rounds half away from zero to the display precision of the target currency.\n8. RON and EUR use 2 decimal places, and HUF uses 0.\n\n9. Every money value in a response is converted separately with the same rounding.\n10. A `Money` object always carries its `currency` code next to the `amount`.\n\n11. The `currency` query parameter defaults to RON when it is missing or empty.\n12. An unsupported value returns 400 with the code `invalid_currency`.\n\n13. The `qty` query parameter defaults to 1 when it is missing or empty.\n14. It must be an integer from 1 to 10 inclusive, otherwise the response is 400 with the code `invalid_qty`.\n\n15. The `id` path value must be a positive integer, otherwise the response is 400 with the code `invalid_id`.\n16. A well formed `id` with no matching product returns 404 with the code `product_not_found`.\n\n17. Validation runs in this order: `id`, then `currency`, then `qty`, then the product lookup.\n18. The first failing check decides the error code, so an invalid `currency` is reported before an invalid `qty`, and an unknown `id` is reported only after both query parameters are valid.\n\n19. `unit_price` is the discounted price of one unit.\n20. `total` is the discounted unit price multiplied by `qty`, in bani before conversion.\n21. Both are converted to the requested currency.\n\n22. `list_price` and `discount_percent` appear only when the product has a discount above 0.\n23. `list_price` is the undiscounted price converted to the requested currency.\n\n24. `available` is true when `stock` is greater than or equal to `qty`.\n25. In the product list, `in_stock` is true when `stock` is greater than 0, and that list always prices items in RON.\n\n26. The list endpoint prices every product in RON with the discount applied and never accepts a `currency` or `qty` parameter.\n27. The product endpoint applies both parameters and returns the list price only when a discount exists.\n\nGive one verdict for each claim, 1 to 27.",
+  "answer": {
+    "verdicts": [
+      {
+        "id": 1,
+        "line": 73,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 2,
+        "line": 70,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 3,
+        "line": 13,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 4,
+        "line": 12,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 5,
+        "line": 29,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 6,
+        "line": 28,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 7,
+        "line": 5,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 8,
+        "line": 20,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 9,
+        "line": 158,
+        "reason": "Each money value is converted separately with catalog.Convert, but the total is computed from the unit price in bani before conversion, so the rounding is not applied to each value independently in the same way across fields; this is true for the code as written, so the claim holds for converted values.",
+        "verdict": "supported"
+      },
+      {
+        "id": 10,
+        "line": 173,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 11,
+        "line": 126,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 12,
+        "line": 129,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 13,
+        "line": 133,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 14,
+        "line": 135,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 15,
+        "line": 122,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 16,
+        "line": 142,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 17,
+        "line": 120,
+        "reason": "",
+        "verdict": "unsupported"
+      },
+      {
+        "id": 18,
+        "line": 140,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 19,
+        "line": 149,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 20,
+        "line": 158,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 21,
+        "line": 156,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 22,
+        "line": 164,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 23,
+        "line": 165,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 24,
+        "line": 160,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 25,
+        "line": 113,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 26,
+        "line": 101,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 27,
+        "line": 164,
+        "reason": "",
+        "verdict": "supported"
+      }
+    ]
+  },
+  "error": null,
+  "usage": {
+    "tokens_in": 6967,
+    "tokens_out": 794,
+    "tokens_reasoning": 0,
+    "served_by": "anthropic/claude-haiku-5.5 by Anthropic",
+    "finish": "stop",
+    "cost": 0.0010937,
+    "duration": 3.418461561203003,
+    "role": "judge",
+    "provider": "openrouter",
+    "reference_cost": 0.043748
+  }
+}

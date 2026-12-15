@@ -1,0 +1,147 @@
+{
+  "system": "You write documentation for a Go HTTP service, for an engineer who has never seen it. You get source code, each piece under its cite key.\n\nRules:\n- State only what the source and the observed answers show. If you are not sure, leave it out.\n- You see only a part of the code. Never write that the service lacks something only because you do not see it. The complete lists show what exists.\n- Every block lists the keys that prove it in cites. Cite the code that does the thing, not code nearby. Never write cite keys inside text.\n- Write specific facts: exact names, limits, defaults, order of steps, and how rounding works. No filler, no praise, no advice that the code does not support.\n- Never say what the tests check, cover or miss. The test cases are read from the test code and added automatically. How to run the tests is fine.\n- Use only numbers that appear in the cited source. Never calculate example values; real examples are added automatically.\n- Put code names, paths and commands in `backticks`, spelled exactly as in the source.\n- One idea per block, at most 3 sentences. Do not repeat what another block already says. Short, plain English sentences. No Markdown headings, tables or links inside text.\n- heading starts a new sub-section above the block. Use \"\" to stay in the current one.",
+  "user": "Source code:\n\n### cmd/server/main.go#envOr\nfunc envOr(key, fallback string) string {\n\tif v := os.Getenv(key); v != \"\" {\n\t\treturn v\n\t}\n\treturn fallback\n}\n\n### cmd/server/main.go#main\nfunc main() {\n\tlogger := slog.New(slog.NewJSONHandler(os.Stdout, nil))\n\tif err := run(logger); err != nil {\n\t\tlogger.Error(\"server stopped\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n}\n\n### cmd/server/main.go#run\nfunc run(logger *slog.Logger) error {\n\taddr := \":\" + envOr(\"PORT\", \"8080\")\n\tstore := catalog.NewStore(catalog.SeedProducts())\n\n\tsrv := &http.Server{\n\t\tAddr:              addr,\n\t\tHandler:           httpapi.NewRouter(store, logger),\n\t\tReadHeaderTimeout: 5 * time.Second,\n\t\tReadTimeout:       10 * time.Second,\n\t\tWriteTimeout:      10 * time.Second,\n\t\tIdleTimeout:       60 * time.Second,\n\t}\n\n\tctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)\n\tdefer stop()\n\n\terrCh := make(chan error, 1)\n\tgo func() {\n\t\tlogger.Info(\"listening\", \"addr\", addr)\n\t\terrCh <- srv.ListenAndServe()\n\t}()\n\n\tselect {\n\tcase err := <-errCh:\n\t\treturn err\n\tcase <-ctx.Done():\n\t}\n\n\tlogger.Info(\"shutting down\")\n\tshutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)\n\tdefer cancel()\n\treturn srv.Shutdown(shutdownCtx)\n}\n\n### internal/catalog/store.go#NewStore\nfunc NewStore(products []Product) *Store {\n\tsorted := slices.Clone(products)\n\tslices.SortFunc(sorted, func(a, b Product) int { return cmp.Compare(a.ID, b.ID) })\n\treturn &Store{products: sorted}\n}\n\n### internal/catalog/store.go#SeedProducts\n// SeedProducts is the fixed catalog the PoC serves.\nfunc SeedProducts() []Product {\n\treturn []Product{\n\t\t{\n\t\t\tID:          1,\n\t\t\tSlug:        \"nimbus-14-laptop\",\n\t\t\tName:        \"Nimbus 14 Laptop\",\n\t\t\tDescription: \"14-inch ultralight laptop for everyday work.\",\n\t\t\tCategory:    CategoryElectronics,\n\t\t\tPriceMinor:  349999,\n\t\t\tStock:       12,\n\t\t\tRating:      4.6,\n\t\t\tSpecs: LaptopSpecs{\n\t\t\t\tBrand:          \"Nimbus\",\n\t\t\t\tCPU:            \"8-core 3.2 GHz\",\n\t\t\t\tRAMGB:          16,\n\t\t\t\tStorageGB:      512,\n\t\t\t\tScreenInches:   14,\n\t\t\t\tWarrantyMonths: 24,\n\t\t\t},\n\t\t},\n\t\t{\n\t\t\tID:              2,\n\t\t\tSlug:            \"the-pragmatic-gopher\",\n\t\t\tName:            \"The Pragmatic Gopher\",\n\t\t\tDescription:     \"A practical guide to writing maintainable Go services.\",\n\t\t\tCategory:        CategoryBooks,\n\t\t\tPriceMinor:      8990,\n\t\t\tDiscountPercent: 20,\n\t\t\tStock:           3,\n\t\t\tRating:          4.8,\n\t\t\tSpecs: BookSpecs{\n\t\t\t\tAuthor:   \"Jane Gopher\",\n\t\t\t\tPages:    312,\n\t\t\t\tISBN:     \"978-0-00-000000-2\",\n\t\t\t\tLanguage: \"en\",\n\t\t\t\tFormat:   \"paperback\",\n\t\t\t},\n\t\t},\n\t\t{\n\t\t\tID:          3,\n\t\t\tSlug:        \"basic-cotton-tee\",\n\t\t\tName:        \"Basic Cotton Tee\",\n\t\t\tDescription: \"Regular-fit crew neck t-shirt.\",\n\t\t\tCategory:    CategoryFashion,\n\t\t\tPriceMinor:  5900,\n\t\t\tStock:       0,\n\t\t\tRating:      4.1,\n\t\t\tSpecs: ApparelSpecs{\n\t\t\t\tSizes:    []string{\"S\", \"M\", \"L\", \"XL\"},\n\t\t\t\tColor:    \"navy\",\n\t\t\t\tMaterial: \"100% cotton\",\n\t\t\t},\n\t\t},\n\t}\n}\n\n### internal/httpapi/middleware.go#logRequests\n// logRequests writes one access-log line per request.\n// Data minimisation (GDPR): only method, path, status and duration are logged;\n// query strings and client IPs are left out on purpose.\nfunc logRequests(logger *slog.Logger, next http.Handler) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tstart := time.Now()\n\t\trec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}\n\t\tnext.ServeHTTP(rec, r)\n\t\tlogger.Info(\"request\",\n\t\t\t\"method\", r.Method,\n\t\t\t\"path\", r.URL.Path,\n\t\t\t\"status\", rec.status,\n\t\t\t\"duration_ms\", time.Since(start).Milliseconds(),\n\t\t)\n\t})\n}\n\n### internal/httpapi/middleware.go#recoverPanics\nfunc recoverPanics(logger *slog.Logger, next http.Handler) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tdefer func() {\n\t\t\tv := recover()\n\t\t\tif v == nil {\n\t\t\t\treturn\n\t\t\t}\n\t\t\tif v == http.ErrAbortHandler {\n\t\t\t\tpanic(v)\n\t\t\t}\n\t\t\tlogger.Error(\"panic\", \"path\", r.URL.Path, \"panic\", v, \"stack\", string(debug.Stack()))\n\t\t\twriteError(w, http.StatusInternalServerError, \"internal\", \"internal server error\")\n\t\t}()\n\t\tnext.ServeHTTP(w, r)\n\t})\n}\n\n### internal/httpapi/middleware.go#statusRecorder.Unwrap\nfunc (r *statusRecorder) Unwrap() http.ResponseWriter {\n\treturn r.ResponseWriter\n}\n\n### internal/httpapi/middleware.go#statusRecorder.WriteHeader\nfunc (r *statusRecorder) WriteHeader(code int) {\n\tr.status = code\n\tr.ResponseWriter.WriteHeader(code)\n}\n\n### internal/httpapi/router.go#NewRouter\n// NewRouter returns the HTTP handler of the catalog service.\nfunc NewRouter(store *catalog.Store, logger *slog.Logger) http.Handler {\n\th := &handlers{store: store}\n\n\tmux := http.NewServeMux()\n\tmux.HandleFunc(\"GET /{$}\", h.index)\n\tmux.HandleFunc(\"GET /products/{id}\", h.product)\n\tmux.HandleFunc(\"GET /healthz\", h.healthz)\n\n\treturn logRequests(logger, recoverPanics(logger, mux))\n}\n\n### internal/httpapi/handlers.go#handlers.healthz\nfunc (h *handlers) healthz(w http.ResponseWriter, _ *http.Request) {\n\twriteJSON(w, http.StatusOK, HealthResponse{Status: \"ok\"})\n}\n\n### internal/catalog/product.go#CategoryBooks\n\tCategoryBooks       Category = \"books\"\n\n### internal/catalog/product.go#CategoryElectronics\n\tCategoryElectronics Category = \"electronics\"\n\n### internal/catalog/product.go#CategoryFashion\n\tCategoryFashion     Category = \"fashion\"\n\n### Makefile\nBIN   := bin/catalog\nIMAGE := catalog-poc:local\nPORT  ?= 8080\n\n.PHONY: run build test vet check docker-build docker-run clean\n\nrun:\n\tPORT=$(PORT) go run ./cmd/server\n\nbuild:\n\tCGO_ENABLED=0 go build -trimpath -o $(BIN) ./cmd/server\n\ntest:\n\tgo test ./...\n\nvet:\n\tgo vet ./...\n\ncheck: vet test\n\ndocker-build:\n\tdocker build -t $(IMAGE) .\n\ndocker-run:\n\tdocker run --rm -p $(PORT):8080 $(IMAGE)\n\nclean:\n\trm -rf bin\n\n\n### Dockerfile\nFROM golang:1.26-alpine AS build\nWORKDIR /src\nCOPY go.mod ./\nCOPY cmd ./cmd\nCOPY internal ./internal\nRUN CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w\" -o /out/catalog ./cmd/server\n\nFROM gcr.io/distroless/static-debian12:nonroot\nCOPY --from=build /out/catalog /catalog\nENV PORT=8080\nEXPOSE 8080\nUSER nonroot:nonroot\nENTRYPOINT [\"/catalog\"]\n\n\n### go.mod\nmodule catalog\n\ngo 1.22\n\n\n### README.md\n# catalog-poc\n\nA small product catalog HTTP service in Go (standard library only).\n\n## Run\n\n```sh\nmake run                 # listens on :8080, override with PORT=9090 make run\ncurl localhost:8080/\n```\n\n## Test\n\n```sh\nmake check               # go vet + go test\n```\n\n## Docker\n\n```sh\nmake docker-build docker-run\n```\n\n\n### .dockerignore\n.git\n.idea\n.vscode\nbin\n.env\n*.md\n\n\nComplete lists from a parser, and answers observed on the running service. Use them to get the behaviour right, and cite the code that causes it (the routing code when no handler matches):\n- complete list of routes: GET /, GET /healthz, GET /products/{id}\n- complete list of environment variables: PORT\n- complete list of error codes: internal, invalid_currency, invalid_id, invalid_qty, product_not_found\n- complete list of calls to other systems and third-party libraries: none\n- HEAD on a GET route: HEAD / -> 200\n- HEAD on a GET route: HEAD /healthz -> 200\n- HEAD on a GET route: HEAD /products/1 -> 200\n\nWrite the section \"Configure, run, test and ship\".\nConfiguration with defaults, how to run it, how to test it, how the Docker image is built and what it contains, timeouts, shutdown behaviour, health check and logs. Point out version differences between files if there are any. 8 to 14 blocks.\n\nIt must mention each of these, spelled like this: PORT, make run, make build, make test, make vet, make check, make docker-build, make docker-run, make clean",
+  "answer": {
+    "blocks": [
+      {
+        "heading": "Configure, run, test and ship",
+        "style": "paragraph",
+        "text": "The service reads one environment variable, `PORT`, and listens on `:8080` when it is unset or empty. The `envOr` helper returns the fallback for an empty value.",
+        "cites": [
+          "cmd/server/main.go#envOr",
+          "cmd/server/main.go#run",
+          "README.md"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "`make run` starts the server with `go run ./cmd/server` and passes `PORT` through; the default is 8080.",
+        "cites": [
+          "Makefile"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "`make build` compiles a static binary with `CGO_ENABLED=0` and `-trimpath` into `bin/catalog`.",
+        "cites": [
+          "Makefile"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "`make test` runs `go test ./...`, `make vet` runs `go vet ./...`, and `make check` runs vet then test.",
+        "cites": [
+          "Makefile"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "`make clean` removes the `bin` directory.",
+        "cites": [
+          "Makefile"
+        ]
+      },
+      {
+        "heading": "Docker image",
+        "style": "paragraph",
+        "text": "`make docker-build` builds the image `catalog-poc:local` in two stages. The first stage uses `golang:1.26-alpine` to build the binary with `CGO_ENABLED=0`, `-trimpath` and `-s -w` linker flags.",
+        "cites": [
+          "Makefile",
+          "Dockerfile"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "The final stage uses `gcr.io/distroless/static-debian12:nonroot`, copies only the binary to `/catalog`, and runs as `nonroot:nonroot`.",
+        "cites": [
+          "Dockerfile"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "`make docker-run` maps host `$(PORT)` to container port 8080; the image sets `ENV PORT=8080` and exposes 8080.",
+        "cites": [
+          "Makefile",
+          "Dockerfile"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "The `.dockerignore` file excludes `.git`, `.idea`, `.vscode`, `bin`, `.env` and `*.md` from the build context.",
+        "cites": [
+          ".dockerignore"
+        ]
+      },
+      {
+        "heading": "Version differences",
+        "style": "paragraph",
+        "text": "`go.mod` declares `go 1.22`, while the Docker build stage uses `golang:1.26-alpine`. The Go toolchain in the image is therefore newer than the version declared in the module file.",
+        "cites": [
+          "go.mod",
+          "Dockerfile"
+        ]
+      },
+      {
+        "heading": "Timeouts and shutdown",
+        "style": "paragraph",
+        "text": "The HTTP server sets `ReadHeaderTimeout` to 5 seconds, `ReadTimeout` and `WriteTimeout` to 10 seconds each, and `IdleTimeout` to 60 seconds.",
+        "cites": [
+          "cmd/server/main.go#run"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "The server stops on `os.Interrupt` or `SIGTERM`. It then calls `Shutdown` with a 10-second timeout.",
+        "cites": [
+          "cmd/server/main.go#run"
+        ]
+      },
+      {
+        "heading": "Health check and logs",
+        "style": "paragraph",
+        "text": "`GET /healthz` returns HTTP 200 with a JSON body containing status `ok`. `HEAD /healthz` also returns 200.",
+        "cites": [
+          "internal/httpapi/router.go#NewRouter",
+          "internal/httpapi/handlers.go#handlers.healthz"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "Each request writes one JSON log line with `method`, `path`, `status` and `duration_ms`. Query strings and client IPs are not logged.",
+        "cites": [
+          "internal/httpapi/middleware.go#logRequests"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "A panic in a handler is logged with the path and stack, and the client receives HTTP 500 with error code `internal`.",
+        "cites": [
+          "internal/httpapi/middleware.go#recoverPanics"
+        ]
+      }
+    ]
+  },
+  "error": null,
+  "usage": {
+    "tokens_in": 4587,
+    "tokens_out": 1360,
+    "tokens_reasoning": 0,
+    "served_by": "anthropic/claude-haiku-5.5 by Google",
+    "finish": "stop",
+    "cost": 0.0011387,
+    "duration": 5.560211181640625,
+    "role": "writer",
+    "provider": "openrouter",
+    "reference_cost": 0.045548
+  }
+}
