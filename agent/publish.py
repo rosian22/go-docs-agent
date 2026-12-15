@@ -25,6 +25,17 @@ def guard_target(cfg, branch):
         raise PublishRefused(f"refusing to push to {branch}: only {PREFIX}* branches are allowed")
 
 
+def check_access(cfg):
+    """Finds an expired token or a wrong repo name. GitHub does not tell whether the token may write."""
+    if "://" in cfg.target_repo or cfg.target_repo.startswith("/"):
+        return
+    guard_target(cfg, PREFIX)
+    try:
+        _api(cfg, "GET", f"/repos/{cfg.target_repo}")
+    except PublishRefused as e:
+        raise PublishRefused(f"GitHub does not accept GITHUB_TOKEN for {cfg.target_repo}. {e}") from e
+
+
 def commit(trace, cfg, repo, branch, message, second_parent=None):
     who = {"GIT_AUTHOR_NAME": cfg.git_author_name, "GIT_AUTHOR_EMAIL": cfg.git_author_email,
            "GIT_COMMITTER_NAME": cfg.git_author_name, "GIT_COMMITTER_EMAIL": cfg.git_author_email}

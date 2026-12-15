@@ -14,6 +14,7 @@ import jsonschema
 
 BIG = 1_000_000
 BOGUS = "zzz-invalid"
+MAX_TRIES = 200  # constants from the code tried as parameter values
 
 
 class Service:
@@ -136,11 +137,28 @@ def special_cases(route, spec, values, get):
     return out
 
 
+def default_doubt(name, s, route, base, send):
+    """A default shows itself: one value gives the same answer as leaving the parameter out, another value does not."""
+    tries = [*s["enum"], *[v for v in (s["minimum"], s["maximum"]) if v is not None]]
+    if s["type"] == "boolean":
+        tries += ["true", "false"]
+    elif not s["enum"]:
+        number = re.compile(r"-?\d+(\.\d+)?")
+        tries += [v for v in route.get("constants", [])[:MAX_TRIES] if s["type"] == "string" or number.fullmatch(v)]
+    answers = [(v, r) for v in dict.fromkeys(map(str, tries)) if (r := send(v))["status"] < 400]
+    same = [v for v, r in answers if r["json"] == base["json"] and r["text"] == base["text"]]
+    if not same or len(same) == len(answers):
+        return []
+    return [f"{name} has no default, but leaving it out gives the same answer as {' or '.join(f'{name}={v}' for v in same[:3])}. Set default if the code uses one; keep null if it does not"]
+
+
 def probe_route(svc, facts, route, spec, swagger):
-    """Returns (problems, warnings, examples, special cases)."""
-    problems, warnings, seen, examples = [], [], set(), []
+    """Returns (problems, warnings, examples, special cases, doubts).
+
+    A doubt is a likely mistake that the service alone cannot prove."""
+    problems, warnings, seen, examples, doubts = [], [], set(), [], []
     if route["method"] != "GET":
-        return [], [f"{route['id']}: not probed, only GET routes are safe to call"], [], []
+        return [], [f"{route['id']}: not probed, only GET routes are safe to call"], [], [], []
     codes = {(r.get("consts") or {}).get("code") for r in route["responses"] + facts["global_responses"]} - {None}
     declared = {(r["status"], r["error_code"]) for r in spec["responses"]} | {(r["status"], (r.get("consts") or {}).get("code")) for r in facts["global_responses"]}
     types = {(r["status"], (r.get("consts") or {}).get("code")): r.get("body_schema") for r in route["responses"] + facts["global_responses"]}
@@ -160,16 +178,16 @@ def probe_route(svc, facts, route, spec, swagger):
         if types.get(key):
             check_body(r, types[key], schemas, problems, "Go response type")
         sw = operation["responses"].get(str(r["status"]), {}).get("schema")
-        if sw:
+        if sw and types.get(key, True) is not None:  # plain text has no JSON to check
             check_body(r, sw, {"definitions": swagger.get("definitions", {})}, problems, "swagger schema")
         return r
 
     values = find_path_values(svc, facts["routes"], route)
     if values is None:
-        return [], [f"{route['id']}: not probed, no working path value found"], [], []
+        return [], [f"{route['id']}: not probed, no working path value found"], [], [], []
     base = get(values)
     if base["status"] >= 400:
-        return [f"{base['request']} should succeed but returned {base['status']}"], warnings, examples, []
+        return [f"{base['request']} should succeed but returned {base['status']}"], warnings, examples, [], []
     params = {p["name"]: p for p in spec["params"]}
 
     for p in route["params"]:
@@ -191,7 +209,14 @@ def probe_route(svc, facts, route, spec, swagger):
             r = send(s["default"])
             if r["json"] != base["json"]:
                 problems.append(f"default {s['default']} for {name} is wrong: sending it gives a different answer than leaving {name} out")
+        if p["in"] == "query" and s["default"] is None and not s["required"]:
+            doubts += default_doubt(name, s, route, base, send)
         if s["enum"]:
+            if refuses:
+                listed = {v.strip().lower() for v in s["enum"]}
+                for v in (v for v in route.get("constants", [])[:MAX_TRIES] if v.lower() not in listed):
+                    if send(v)["status"] < 400:
+                        problems.append(f"{name}={v} is accepted, but {v} is not in the allowed values")
             if not refuses:
                 problems.append(f"{name} lists allowed values, but {bogus['request']} was accepted")
             for v in s["enum"]:
@@ -220,7 +245,7 @@ def probe_route(svc, facts, route, spec, swagger):
     cases = special_cases(route, spec, values, get) if route["params"] else []
     for status, code in sorted(declared - seen, key=str):
         warnings.append(f"{route['id']}: {status} {code or ''} is in the code but no probe could trigger it")
-    return problems, warnings, examples, cases
+    return problems, warnings, examples, cases, doubts
 
 
 def probe_router(svc, routes):
@@ -243,15 +268,17 @@ def probe_head(svc, routes):
 
 
 def probe_all(binary, port_env, facts, specs, swagger):
-    """Returns (problems by route, warnings, what was observed)."""
-    problems, warnings, examples, cases = {}, [], {}, {}
+    """Returns (problems by route, warnings, what was observed, doubts by route)."""
+    problems, warnings, examples, cases, doubts = {}, [], {}, {}, {}
     with Service(binary, port_env) as svc:
         gets = [r for r in facts["routes"] if r["method"] == "GET"]
         router, head = probe_router(svc, gets), probe_head(svc, gets)
         for r in facts["routes"]:
-            p, w, e, c = probe_route(svc, facts, r, specs[r["id"]], swagger)
+            p, w, e, c, d = probe_route(svc, facts, r, specs[r["id"]], swagger)
             if p:
                 problems[r["id"]] = list(dict.fromkeys(p))
+            if d:
+                doubts[r["id"]] = d
             warnings += w
             examples[r["id"]], cases[r["id"]] = e, c
-    return problems, warnings, {"examples": examples, "cases": cases, "router": router, "head": head}
+    return problems, warnings, {"examples": examples, "cases": cases, "router": router, "head": head}, doubts

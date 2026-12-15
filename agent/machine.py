@@ -20,7 +20,7 @@ from .workspace import ToolError, copy_tree, insert_generated, sh, strip_generat
 
 MANIFEST = "docs/docagent.json"
 GO_ENV = {"GOFLAGS": "-buildvcs=false"}
-VERSIONS = [analyst.VERSION, writer.VERSION, "render-5"]
+VERSIONS = [analyst.VERSION, writer.VERSION, "render-7"]
 
 
 class StopRun(Exception):
@@ -152,7 +152,7 @@ class Machine:
         for run in self.store.last_done(self.cfg.target_repo, self.store.run(self.run_id)["created"], self.cfg.target_ref):
             old = json.loads(run["ctx"])
             if target and (old.get("base_sha"), old.get("source_sha"), old.get("versions")) == (target, source, VERSIONS):
-                if self.can_publish() and not old.get("published"):
+                if run["status"] == "failed" or self.can_publish() and not old.get("published"):
                     return ""
                 self.ctx.update({k: old.get(k) for k in ("base_sha", "source_sha", "versions", "published", "pr_url")}, documented_by=old.get("documented_by") or run["id"], why="checked, nothing new")
                 return self.ctx["documented_by"]
@@ -164,6 +164,8 @@ class Machine:
     def do_prepare(self):
         if run := self.seen_before():
             return "done", f"no new commits since {self.ctx['source_sha'][:7]}, the docs are up to date (run {run})"
+        if self.can_publish():  # a bad token should cost a second, not a whole run
+            publish.check_access(self.cfg)
         sh(self.trace, ["rm", "-rf", str(self.repo)])
         try:
             sh(self.trace, ["git", "clone", "-q", "--branch", self.cfg.target_ref, self.cfg.clone_url, str(self.repo)], name="git clone", env={"GIT_TERMINAL_PROMPT": "0"})
@@ -214,14 +216,15 @@ class Machine:
         return {}, ""
 
     def reuse_unpublished(self, where):
-        """Publishing was off for the last result and is on now: publish it, without asking the model again."""
+        """Publishing was off or refused for the last result: publish it now, without asking the model again."""
         if where == MANIFEST:
             return
-        old = json.loads(self.store.run(where.removeprefix("run "))["ctx"])
-        if self.store.run(where.removeprefix("run "))["ref"] != self.cfg.target_ref:
+        run = self.store.run(where.removeprefix("run "))
+        old = json.loads(run["ctx"])
+        if run["ref"] != self.cfg.target_ref:
             return
         self.ctx["pr_url"] = old.get("pr_url")
-        if self.can_publish() and not old.get("published"):
+        if run["status"] == "failed" or self.can_publish() and not old.get("published"):
             self.ctx.update(publish_old=True, why="publish the last result", judge=old.get("judge", {}), removed=old.get("removed", []), change_summary=old.get("change_summary", []))
 
     def nothing_new(self, previous, sha, source) -> bool:
@@ -290,8 +293,11 @@ class Machine:
         files = {n: (self.pristine / n).read_text() for n in ("README.md", "Makefile", "Dockerfile", ".dockerignore", "go.mod") if (self.pristine / n).exists()}
         self.ctx.update(facts=facts, files=files)
         (self.dir / "facts.json").write_text(json.dumps(facts, indent=2))
-        n = sum(len(r["params"]) for r in facts["routes"])
-        return "detect", f"{len(facts['routes'])} routes, {n} params, {len(facts['schemas'])} schemas, {len(facts['symbols'])} symbols"
+        n, unread = sum(len(r["params"]) for r in facts["routes"]), facts["unresolved"]
+        self.trace("check", "everything in the API code was understood", ok=not unread, unresolved=unread)
+        for u in unread:
+            self.log(f"    NOT DOCUMENTED: {u['what']} ({u['file']}:{u['line']})")
+        return "detect", (f"{len(unread)} places the extractor could not read, see the pull request; " if unread else "") + f"{len(facts['routes'])} routes, {n} params, {len(facts['schemas'])} schemas, {len(facts['symbols'])} symbols"
 
     def route_source(self, route):
         src = {k: writer.symbol_source(self.pristine, self.ctx["facts"], k) for k in route["slice"]}
@@ -385,10 +391,17 @@ class Machine:
         sh(self.trace, ["go", "build", "-o", str(self.bin), "./" + str(Path(facts["main_file"]).parent)], self.repo, env=GO_ENV)
         self.trace("begin", "probe", command="calling the running service")
         start = time.time()
-        live, warnings, observed = probe.probe_all(self.bin, self.cfg.service_port_env, facts, c["specs"], swagger)
+        live, warnings, observed, doubts = probe.probe_all(self.bin, self.cfg.service_port_env, facts, c["specs"], swagger)
         self.trace("tool_call", "probe", duration=time.time() - start, command="call the running service")
         for rid, p in live.items():
             problems.setdefault(rid, []).extend(p)
+        for rid, d in doubts.items():
+            # Ask once about a spec written in this run. If the analyst stays with its answer, a person decides.
+            if rid in c["to_judge"] and not c["attempts"].get("spec " + rid) and self.cfg.max_retries:
+                live.setdefault(rid, []).extend(d)
+                problems.setdefault(rid, []).extend(d)
+            else:
+                warnings += [f"{rid}: {x}" for x in d]
         self.trace("check", "spec matches code", ok=not static, problems=static)
         self.trace("check", "spec matches running service", ok=not live, problems=live, warnings=warnings)
         c["observed"], c["spec_warnings"] = observed, warnings

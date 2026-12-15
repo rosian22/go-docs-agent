@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import ui
+from . import publish, ui
 from .config import Config, ConfigError
 from .llm import LLM, LLMBadOutput, LLMMisconfigured, LLMUnavailable
 from .machine import Machine
@@ -128,8 +128,19 @@ def cmd_doctor(cfg, store, args):
         except (LLMUnavailable, LLMMisconfigured) as e:
             ok = False
             print(f"BAD {who}: {e}")
-    ok &= not cfg.publish or bool(cfg.github_token)
-    print(f"{'ok ' if not cfg.publish or cfg.github_token else 'BAD'} publishing is {'on, token ' + ('set' if cfg.github_token else 'MISSING') if cfg.publish else 'off'}; target {cfg.target_repo}, protected: {', '.join(cfg.protected_repos) or 'none'}")
+    where = f"target {cfg.target_repo}, protected: {', '.join(cfg.protected_repos) or 'none'}"
+    if not cfg.publish:
+        print(f"ok  publishing is off; {where}")
+    elif not cfg.github_token:
+        ok = False
+        print(f"BAD publishing is on, token MISSING; {where}")
+    else:
+        try:
+            publish.check_access(cfg)
+            print(f"ok  publishing is on, GitHub accepts the token (write access is only known at the push); {where}")
+        except (publish.PublishRefused, publish.PublishOutage) as e:
+            ok = False
+            print(f"BAD publishing is on: {e}; {where}")
     return 0 if ok else 1
 
 

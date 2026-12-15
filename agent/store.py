@@ -80,8 +80,10 @@ class Store:
         return self.db.execute("SELECT * FROM runs WHERE status IN (?,?,?) ORDER BY created, id LIMIT 1", ACTIVE).fetchone()
 
     def last_done(self, target, before, ref=None):
-        """Earlier finished runs on the same target, newest first. Any branch, unless ref is given."""
-        return self.db.execute("SELECT * FROM runs WHERE status='done' AND target=? AND ref=COALESCE(?,ref) AND created<? ORDER BY created DESC, id DESC", (target, ref, before)).fetchall()
+        """Earlier runs with a finished result on the same target, newest first. Any branch, unless ref is given.
+
+        A run that failed at publish counts: its result had passed every check."""
+        return self.db.execute("SELECT * FROM runs WHERE (status='done' OR status='failed' AND state='publish') AND target=? AND ref=COALESCE(?,ref) AND created<? ORDER BY created DESC, id DESC", (target, ref, before)).fetchall()
 
     def ctx(self, run_id) -> dict:
         return json.loads(self.run(run_id)["ctx"])

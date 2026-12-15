@@ -38,7 +38,7 @@ The roles have no tools on purpose. Code gathers the context and applies the ans
 | Go code identical apart from comments: syntax trees compared, plus struct tags and `//go:` lines | Whether each statement matches the code it describes |
 | `go build`, `go vet`, `go test` | |
 | Routes, params, statuses, error codes and fields in the swagger equal the code | |
-| Defaults, limits and allowed values, tested on the running service, including one below and one above each limit | |
+| Defaults, limits and allowed values, tested on the running service, including one below and one above each limit. Constants from the code are tried too, to find a forgotten value or default | |
 | Every answer of the service matches both the swagger and the Go types | |
 | Docs: citations exist; numbers and code names appear in the cited code; required topics are covered; links work | |
 
@@ -64,7 +64,7 @@ The judge was also the slowest part, 57% of a full run. It now does a quick chec
 
 - A wrong explanation with a valid citation is caught only by the judge, and its test is small: 43 claims, one service, and we tuned the judge on some of them. After one run the judge had confirmed every statement, but a separate review of all 190 sentences found 4 wrong and 7 imprecise: 94% fully right. The worst said there is no health check, because writer and judge were not shown the router. Both now get complete lists of routes, settings, error codes and tests. That fixed this one, and the next run scored 95%. The other three wrong sentences passed the judge again.
 - An update is not fast yet. Small commits took 8 to 12 minutes with the local model, against 13 to 17 for a full run. One new query parameter took 11.5, because it touches most sections and the model answers one call at a time.
-- The extractor knows `net/http` with constant route patterns. Chi, Gin or generated routers need an adapter.
+- The extractor knows `net/http` with constant route patterns and named handlers. Chi, Gin or generated routers need an adapter. API code it sees but cannot read, such as an inline handler or a status computed at run time, is listed in the pull request and in `docs/api.md`.
 - Only GET routes are probed. Request bodies are extracted but their limits are not tested.
 - Error codes are recognised by a helper parameter named `code`.
 - If the fork and the original change the same lines, the run stops and asks for a manual merge.

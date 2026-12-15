@@ -162,6 +162,8 @@ In your fork:
 | `leaves too little of LOCAL_CONTEXT_TOKENS` | Load the model with a larger context and raise the setting |
 | `waiting: cannot reach the LLM server` | Start the server. The run resumes by itself |
 | `the service did not open its port` | Set `SERVICE_PORT_ENV` to the variable your service reads |
+| `GitHub does not accept GITHUB_TOKEN` or `GitHub refused the push` | Fix the token and run again. A finished result is published without using the model again |
+| `NOT DOCUMENTED: ...` | The extractor could not read this code. It is listed in the pull request and in `docs/api.md` |
 | `still fails after 2 retries` | `./docagent status` shows the failed checks. Try a stronger model or raise `MAX_RETRIES` |
 | `changed the same lines; merge them by hand` | Merge the original repo into your fork, then run again |
 

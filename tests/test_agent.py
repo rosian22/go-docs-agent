@@ -154,6 +154,69 @@ def test_wrong_spec_is_caught_and_corrected(bench, changes, message):
     assert len(reasons) == 1 and message in reasons[0]
 
 
+def test_a_missing_default_is_asked_about_once(bench):
+    """The service gives the same answer for size=1 as without size. A stubborn analyst gets its way, and the pull request says so."""
+    bench.llm.override["analyst"] = [wrong(default=None)] * 2
+    run_id, status, m = bench.run()
+    assert status == "done", bench.error(run_id)
+    reasons = [e["data"] for e in bench.store.events(run_id) if e["kind"] == "retry"]
+    assert len(reasons) == 1 and "size=1" in reasons[0]
+    bench.llm.override["analyst"] = [wrong(default=None)] * 3
+    run_id, status, m = bench.run(full=True)
+    assert status == "done", bench.error(run_id)
+    assert "size has no default, but" in report.pr_body(bench.store, run_id, m.ctx, bench.cfg)
+
+
+def edit_service(origin, *changes):
+    p = origin / "internal/shop/shop.go"
+    src = p.read_text()
+    for old, new in changes:
+        assert old in src
+        src = src.replace(old, new, 1)
+    p.write_text(src)
+    git(origin, "commit", "-qam", "change the service")
+
+
+def test_a_forgotten_allowed_value_is_caught(bench, origin):
+    edit_service(origin, ("const maxSize = 5", 'const maxSize = 5\n\nvar paints = map[string]Color{"red": Red, "blue": Blue}'),
+                 ("\tif id != 7 {", '\tif raw := r.URL.Query().Get("paint"); raw != "" {\n\t\tif _, ok := paints[raw]; !ok {\n\t\t\tfail(w, http.StatusBadRequest, "bad_paint")\n\t\t\treturn\n\t\t}\n\t}\n\tif id != 7 {'))
+
+    def analyst_says(values):
+        spec = copy.deepcopy(ITEM)
+        spec["params"].append({**copy.deepcopy(ITEM["params"][1]), "name": "paint", "type": "string", "default": None, "minimum": None, "maximum": None, "enum": values})
+        spec["responses"].append({"status": 400, "error_code": "bad_paint", "when": "The paint is unknown", "evidence": 'fail(w, http.StatusBadRequest, "bad_paint")'})
+        return lambda user, schema: spec if "GET /items/{id}" in user.split("\n")[0] else FakeLLM().correct("analyst", user, schema)
+    bench.llm.override["analyst"] = [analyst_says(["red"])] * 2 + [analyst_says(["red", "blue"])]
+    run_id, status, _ = bench.run()
+    assert status == "done", bench.error(run_id)
+    reasons = [e["data"] for e in bench.store.events(run_id) if e["kind"] == "retry"]
+    assert len(reasons) == 1 and "paint=blue is accepted" in reasons[0]
+
+
+def test_code_that_could_not_be_read_is_reported(bench, origin):
+    edit_service(origin, ('\tmux.HandleFunc("GET /items", list)', '\tmux.HandleFunc("GET /items", list)\n\tmux.HandleFunc("GET /hidden", func(w http.ResponseWriter, _ *http.Request) { w.Write(nil) })'))
+    run_id, status, m = bench.run()
+    assert status == "done", bench.error(run_id)
+    assert "GET /hidden" in report.pr_body(bench.store, run_id, m.ctx, bench.cfg) and "GET /hidden" in (m.repo / "docs/api.md").read_text()
+
+
+def test_plain_text_and_empty_answers_reach_the_swagger(bench, origin):
+    edit_service(origin, ('\tmux.HandleFunc("GET /items", list)', '\tmux.HandleFunc("GET /items", list)\n\tmux.HandleFunc("GET /ping", ping)'),
+                 ("func item(", 'func ping(w http.ResponseWriter, r *http.Request) {\n\tif queryOr(r, "mode", "") == "bad" {\n\t\thttp.Error(w, "bad mode", http.StatusBadRequest)\n\t\treturn\n\t}\n\tw.WriteHeader(http.StatusNoContent)\n}\n\n'
+                  'func queryOr(r *http.Request, name, def string) string {\n\tif v := r.URL.Query().Get(name); v != "" {\n\t\treturn v\n\t}\n\treturn def\n}\n\nfunc item('))
+    ping = {"summary": "Ping", "description": "Answers without a body.",
+            "params": [{"name": "mode", "type": "string", "required": False, "default": None, "enum": [], "minimum": None, "maximum": None, "description": "Mode.", "evidence": 'if queryOr(r, "mode", "") == "bad" {'}],
+            "responses": [{"status": 204, "error_code": None, "when": "Normally", "evidence": "w.WriteHeader(http.StatusNoContent)"},
+                          {"status": 400, "error_code": None, "when": "The mode is bad", "evidence": 'http.Error(w, "bad mode", http.StatusBadRequest)'}]}
+    answer = lambda user, schema: ping if "Route: GET /ping" in user else FakeLLM().correct("analyst", user, schema)
+    bench.llm.override["analyst"] = [answer] * 3
+    run_id, status, m = bench.run()
+    assert status == "done", bench.error(run_id)
+    op = json.loads((m.repo / "docs/swagger/swagger.json").read_text())["paths"]["/ping"]["get"]
+    assert [p["name"] for p in op["parameters"]] == ["mode"]
+    assert "schema" not in op["responses"]["204"] and op["responses"]["400"]["schema"] == {"type": "string"}
+
+
 def test_judge_dispute_about_a_route_goes_back_to_the_analyst(bench):
     """The judge also reads the route descriptions, not only the long sections."""
     seen = []
@@ -416,6 +479,34 @@ def test_publishing_turned_on_later_needs_no_model(bench, monkeypatch):
     assert pushed == ["docagent/" + run_id] and bench.llm.calls == [] and result(m) == result(first)
     _, status, _ = bench.run()
     assert status == "done" and len(pushed) == 1
+
+
+def test_a_refused_publish_keeps_the_work(bench, monkeypatch):
+    import dataclasses
+    bench.cfg = dataclasses.replace(bench.cfg, publish=True, github_token="expired")
+
+    def refuse(*a):
+        raise publish.PublishRefused("check GITHUB_TOKEN")
+    monkeypatch.setattr(publish, "push", refuse)
+    assert bench.run()[1] == "failed"
+    bench.llm.calls.clear()
+    pushed = []
+    monkeypatch.setattr(publish, "push", lambda *a: pushed.append(a[3]))
+    monkeypatch.setattr(publish, "open_pr", lambda *a: "https://example.com/pull/1")
+    run_id, status, _ = bench.run()
+    assert status == "done", bench.error(run_id)
+    assert bench.llm.calls == [] and pushed == ["docagent/" + run_id]
+
+
+def test_a_bad_token_stops_the_run_before_the_model(bench, monkeypatch):
+    import dataclasses
+    bench.cfg = dataclasses.replace(bench.cfg, publish=True, github_token="expired")
+
+    def refuse(cfg):
+        raise publish.PublishRefused("GitHub HTTP 401")
+    monkeypatch.setattr(publish, "check_access", refuse)
+    run_id, status, _ = bench.run()
+    assert status == "failed" and "401" in bench.error(run_id) and bench.llm.calls == []
 
 
 def test_commit_that_changes_no_code_costs_no_tokens(bench, origin):

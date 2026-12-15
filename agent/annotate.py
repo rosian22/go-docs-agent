@@ -29,13 +29,16 @@ def status_groups(route: dict, spec: dict, global_responses: list) -> list:
 
 def operation_comment(route: dict, spec: dict, facts: dict, package: str) -> list:
     def body(t):
-        if not t or t.startswith(("map[", "struct{", "interface", "any")):
+        if t == "text/plain":
+            return "{string} string"
+        if t.startswith(("map[", "struct{", "interface", "any")):
             return "{object} object"
         kind = "{array}" if t.startswith("[]") else "{object}"
         t = t.removeprefix("[]").removeprefix("*")
         return kind + " " + t.removeprefix(package + ".")
     name = route["handler"].split("#")[1].split(".")[-1]
-    out = [f"{name} serves {route['id']}.", "", f"@Summary {one_line(spec['summary'])}", f"@Description {sentence(spec['description'])}", "@Produce json"]
+    types = {r.get("body_type") for r in route["responses"]}
+    out = [f"{name} serves {route['id']}.", "", f"@Summary {one_line(spec['summary'])}", f"@Description {sentence(spec['description'])}", "@Produce " + ("json,plain" if "text/plain" in types else "json")]
     for p in route["params"]:
         s = next(x for x in spec["params"] if x["name"] == p["name"])
         kind = {"integer": "int", "number": "number", "boolean": "bool"}.get(s["type"], "string")
@@ -53,7 +56,7 @@ def operation_comment(route: dict, spec: dict, facts: dict, package: str) -> lis
     for g in status_groups(route, spec, facts["global_responses"]):
         tag = "@Success" if g["status"] < 400 else "@Failure"
         text = " ".join(f"{c}: {w}" for c, w in g["codes"].items()) or g["when"] or "Success."
-        out.append(f"{tag} {g['status']} {body(g['type'])} \"{one_line(text)}\"")
+        out.append(f"{tag} {g['status']} {body(g['type']) + ' ' if g['type'] else ''}\"{one_line(text)}\"")
         if g["codes"]:
             codes[str(g["status"])] = list(g["codes"])
     if codes:

@@ -26,6 +26,7 @@ type Facts struct {
 	Schemas         map[string]Schema `json:"schemas"`
 	Fields          []FieldFact       `json:"fields"`
 	Tests           []TestFact        `json:"tests"`
+	Unresolved      []Unresolved      `json:"unresolved"` // API code this program could not read
 }
 
 type PackageFact struct {
@@ -57,7 +58,8 @@ type Route struct {
 	Params      []Param    `json:"params"`
 	Responses   []Response `json:"responses"`
 	RequestType string     `json:"request_type,omitempty"`
-	Slice       []string   `json:"slice"` // symbols reachable from the handler
+	Slice       []string   `json:"slice"`     // symbols reachable from the handler
+	Constants   []string   `json:"constants"` // constant values this code uses, to try as parameter values
 }
 
 type Param struct {
@@ -113,6 +115,9 @@ type extractor struct {
 	facts  *Facts
 	write  map[*types.Func]*writer
 	assign map[*types.Var][]assigned
+	// functions that read a request value whose name is passed in
+	readers map[*types.Func][]reader
+	vars    map[*types.Var]assigned // package variables and their first value
 }
 
 type assigned struct {
@@ -148,8 +153,8 @@ func Extract(root string) (*Facts, error) {
 		}
 	}
 	x := &extractor{root: root, fset: fset, pkgs: pkgs, local: map[*types.Package]bool{}, funcs: map[*types.Func]*fnInfo{},
-		write: map[*types.Func]*writer{}, assign: map[*types.Var][]assigned{},
-		facts: &Facts{Symbols: map[string]Symbol{}, Schemas: map[string]Schema{}, Routes: []Route{}, GlobalResponses: []Response{}, Middleware: []string{}, EnvVars: []EnvVar{}, Fields: []FieldFact{}, Tests: []TestFact{}}}
+		write: map[*types.Func]*writer{}, assign: map[*types.Var][]assigned{}, readers: map[*types.Func][]reader{}, vars: map[*types.Var]assigned{},
+		facts: &Facts{Symbols: map[string]Symbol{}, Schemas: map[string]Schema{}, Routes: []Route{}, GlobalResponses: []Response{}, Middleware: []string{}, EnvVars: []EnvVar{}, Fields: []FieldFact{}, Tests: []TestFact{}, Unresolved: []Unresolved{}}}
 	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].PkgPath < pkgs[j].PkgPath })
 	for _, p := range pkgs {
 		x.local[p.Types] = true
@@ -160,12 +165,17 @@ func Extract(root string) (*Facts, error) {
 	x.indexDecls()
 	x.indexAssignments()
 	x.findWriters()
+	x.findReaders()
 	x.findRoutes()
 	x.findGlobalResponses()
 	x.findMiddleware()
 	x.findEnv()
 	x.buildSchemas()
 	x.findTests()
+	sort.Slice(x.facts.Unresolved, func(i, j int) bool {
+		a, b := x.facts.Unresolved[i], x.facts.Unresolved[j]
+		return a.File < b.File || a.File == b.File && (a.Line < b.Line || a.Line == b.Line && a.What < b.What)
+	})
 	return x.facts, nil
 }
 
@@ -242,9 +252,12 @@ func (x *extractor) indexDecls() {
 							}
 							x.addSymbol(p.Name, s.Name.Name, "type", s, doc, "")
 						case *ast.ValueSpec:
-							for _, id := range s.Names {
+							for i, id := range s.Names {
 								if id.Name == "_" {
 									continue
+								}
+								if v, ok := p.TypesInfo.Defs[id].(*types.Var); ok && i < len(s.Values) {
+									x.vars[v] = assigned{s.Values[i], p.TypesInfo}
 								}
 								val := ""
 								if c, ok := p.TypesInfo.Defs[id].(*types.Const); ok {
@@ -442,22 +455,21 @@ func (x *extractor) findRoutes() {
 					isMethod(t, "net/http", "", "HandleFunc") || isMethod(t, "net/http", "", "Handle")) {
 					return true
 				}
+				in, _ := x.pos(c.Pos())
 				pattern, ok := constString(p.TypesInfo, c.Args[0])
 				if !ok {
+					x.unresolved(c, in, "a route whose pattern is not a constant")
 					return true
 				}
-				var h *types.Func
-				ast.Inspect(c.Args[1], func(n ast.Node) bool {
-					if id, ok := n.(*ast.Ident); ok && h == nil {
-						if fn, ok := p.TypesInfo.Uses[id].(*types.Func); ok && x.funcs[fn] != nil {
-							h = fn
-						}
-					}
+				h, wrappers := x.handlerOf(p.TypesInfo, c.Args[1])
+				if h == nil {
+					x.unresolved(c, in, "the route \""+pattern+"\": its handler is not a named function, so it has no place for annotations")
 					return true
-				})
-				if h != nil {
-					x.addRoute(pattern, h)
 				}
+				if !strings.Contains(pattern, " ") {
+					x.unresolved(c, in, "the route \""+pattern+"\" accepts every method, only GET is described")
+				}
+				x.addRoute(pattern, h, wrappers)
 				return true
 			})
 		}
@@ -465,7 +477,7 @@ func (x *extractor) findRoutes() {
 	sort.Slice(x.facts.Routes, func(i, j int) bool { return x.facts.Routes[i].ID < x.facts.Routes[j].ID })
 }
 
-func (x *extractor) addRoute(pattern string, h *types.Func) {
+func (x *extractor) addRoute(pattern string, h *types.Func, wrappers []*types.Func) {
 	method, path := "GET", pattern
 	if m, rest, ok := strings.Cut(pattern, " "); ok {
 		method, path = m, strings.TrimSpace(rest)
@@ -474,7 +486,15 @@ func (x *extractor) addRoute(pattern string, h *types.Func) {
 	path = strings.ReplaceAll(path, "...}", "}")
 	r := Route{ID: method + " " + path, Method: method, Path: path, Pattern: pattern, Handler: x.symbolOf(h), Params: []Param{}, Responses: []Response{}}
 	slice, seen := map[string]bool{}, map[string]bool{}
-	for _, fn := range x.reach(h) {
+	fns, known := x.reach(h), map[*types.Func]bool{}
+	for _, w := range wrappers {
+		fns = append(fns, x.reach(w)...)
+	}
+	for _, fn := range fns {
+		if known[fn] {
+			continue
+		}
+		known[fn] = true
 		fi := x.funcs[fn]
 		info := fi.pkg.TypesInfo
 		slice[x.symbolOf(fn)] = true
@@ -488,32 +508,43 @@ func (x *extractor) addRoute(pattern string, h *types.Func) {
 				}
 			case *ast.CallExpr:
 				t := callee(info, n)
-				in := ""
-				switch {
-				case isMethod(t, "net/http", "Request", "PathValue"):
-					in = "path"
-				case isMethod(t, "net/url", "Values", "Get"), isMethod(t, "net/url", "Values", "Has"), isMethod(t, "net/http", "Request", "FormValue"):
-					in = "query"
-				case isMethod(t, "net/http", "Header", "Get"):
-					in = "header"
-				case isMethod(t, "encoding/json", "Decoder", "Decode"):
+				if isMethod(t, "encoding/json", "Decoder", "Decode") {
 					if ty := info.TypeOf(n.Args[0]); ty != nil {
 						r.RequestType = x.typeKey(deref(ty))
 					}
 				}
-				if in != "" {
-					if name, ok := constString(info, n.Args[0]); ok && !seen[in+name] {
-						seen[in+name] = true
-						file, line := x.pos(n.Pos())
-						r.Params = append(r.Params, Param{name, in, file, line})
-					}
+				if isMethod(t, "net/http", "Request", "Cookie") {
+					x.unresolved(n, x.symbolOf(fn), "a cookie, which Swagger 2.0 cannot describe")
 				}
-				if resp, ok := x.response(info, n, t, x.symbolOf(fn)); ok {
-					r.Responses = append(r.Responses, resp)
+				r.Responses = append(r.Responses, x.response(fi, fn, n, t)...)
+			}
+			for _, in := range x.inputs(info, n) {
+				name, ok := constString(info, in.name)
+				if !ok {
+					if paramIndex(info, fn, in.name) < 0 { // else the callers of this helper name it
+						x.unresolved(n, x.symbolOf(fn), "a "+in.in+" parameter whose name is not a constant")
+					}
+				} else if !seen[in.in+name] {
+					seen[in.in+name] = true
+					file, line := x.pos(n.Pos())
+					r.Params = append(r.Params, Param{name, in.in, file, line})
 				}
 			}
 			return true
 		})
+		r.Responses = append(r.Responses, x.directResponses(fn, fi)...)
+	}
+	r.Constants = x.constants(fns)
+	succeeds := false
+	for _, u := range x.facts.Unresolved { // an unread response may be the one that succeeds
+		succeeds = succeeds || slice[u.Symbol] && strings.HasPrefix(u.What, "a response ")
+	}
+	for _, resp := range r.Responses {
+		succeeds = succeeds || resp.Status < 400
+	}
+	if !succeeds || len(r.Responses) == 0 { // Go answers 200 if a handler never sets a status
+		f := x.facts.Symbols[r.Handler]
+		r.Responses = append(r.Responses, Response{Status: 200, Source: r.Handler, File: f.File, Line: f.Decl})
 	}
 	for _, resp := range r.Responses {
 		for _, s := range x.typeSymbols(resp.body) {
@@ -529,40 +560,57 @@ func (x *extractor) addRoute(pattern string, h *types.Func) {
 	x.facts.Routes = append(x.facts.Routes, r)
 }
 
-// response recognises a call that writes a response with a constant status.
-func (x *extractor) response(info *types.Info, c *ast.CallExpr, t *types.Func, source string) (Response, bool) {
-	var r Response
+// response recognises a call that writes a response. It returns one entry for
+// each status the call can have.
+func (x *extractor) response(fi *fnInfo, fn *types.Func, c *ast.CallExpr, t *types.Func) []Response {
+	info, source := fi.pkg.TypesInfo, x.symbolOf(fn)
 	file, line := x.pos(c.Pos())
-	if isMethod(t, "net/http", "", "Error") {
-		s, ok := constInt(info, c.Args[2])
-		return Response{Status: s, BodyType: "text/plain", Source: source, File: file, Line: line}, ok
-	}
-	if t == nil || x.write[t] == nil {
-		return r, false
-	}
-	w := x.write[t]
-	status, ok := constInt(info, c.Args[w.statusArg])
-	if !ok {
-		return r, false
-	}
-	body := w.body
-	if w.bodyArg >= 0 {
-		body = info.TypeOf(c.Args[w.bodyArg])
-	}
-	r = Response{Status: status, Source: source, File: file, Line: line, Consts: map[string]string{}}
-	if body != nil {
-		r.body = deref(body)
-		r.BodyType = x.typeKey(r.body)
-	}
-	params := t.Signature().Params()
-	for i, a := range c.Args {
-		if i < params.Len() {
-			if s, ok := constString(info, a); ok {
-				r.Consts[params.At(i).Name()] = s
+	r := Response{Source: source, File: file, Line: line}
+	var status ast.Expr
+	switch {
+	case isMethod(t, "net/http", "", "NotFound"):
+		r.Status, r.BodyType = 404, "text/plain"
+		return []Response{r}
+	case isMethod(t, "net/http", "", "Error"):
+		status, r.BodyType = c.Args[2], "text/plain"
+	case isMethod(t, "net/http", "", "Redirect"):
+		status = c.Args[3]
+	case t == nil || x.write[t] == nil:
+		return nil
+	default:
+		w := x.write[t]
+		status = c.Args[w.statusArg]
+		body := w.body
+		if w.bodyArg >= 0 {
+			body = info.TypeOf(c.Args[w.bodyArg])
+		}
+		if body != nil {
+			r.body = deref(body)
+			r.BodyType = x.typeKey(r.body)
+		}
+		r.Consts = map[string]string{}
+		params := t.Signature().Params()
+		for i, a := range c.Args {
+			if i < params.Len() {
+				if s, ok := constString(info, a); ok {
+					r.Consts[params.At(i).Name()] = s
+				}
 			}
 		}
 	}
-	return r, true
+	values, ok := intValues(info, fi.decl.Body, status)
+	if !ok {
+		if paramIndex(info, fn, status) < 0 { // else the callers of this helper set it
+			x.unresolved(c, source, "a response whose status is not a constant")
+		}
+		return nil
+	}
+	var out []Response
+	for _, v := range values {
+		r.Status = v
+		out = append(out, r)
+	}
+	return out
 }
 
 // findMiddleware reads the order of nested wrappers such as a(b(mux)). The
@@ -618,12 +666,13 @@ func (x *extractor) findGlobalResponses() {
 		}
 		ast.Inspect(fi.decl.Body, func(n ast.Node) bool {
 			if c, ok := n.(*ast.CallExpr); ok {
-				if resp, ok := x.response(fi.pkg.TypesInfo, c, callee(fi.pkg.TypesInfo, c), key); ok {
-					x.facts.GlobalResponses = append(x.facts.GlobalResponses, resp)
-				}
+				x.facts.GlobalResponses = append(x.facts.GlobalResponses, x.response(fi, fn, c, callee(fi.pkg.TypesInfo, c))...)
 			}
 			return true
 		})
+		if isWrapper(fn) {
+			x.facts.GlobalResponses = append(x.facts.GlobalResponses, x.directResponses(fn, fi)...)
+		}
 	}
 	sort.Slice(x.facts.GlobalResponses, func(i, j int) bool {
 		a, b := x.facts.GlobalResponses[i], x.facts.GlobalResponses[j]

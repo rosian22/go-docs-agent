@@ -116,6 +116,9 @@ def api_md(facts, specs, observed, title, swagger):
            "The examples are real answers, recorded from the running service while these docs were generated."]
     if works := [h for h in observed.get("head", []) if h["status"] < 400]:
         out.append("`HEAD` works too, without a body: " + ", ".join(f"`{h['request']}` returned {h['status']}" for h in works) + ".")
+    if facts.get("unresolved"):
+        out += ["## Not covered", "The documentation tool saw this code but could not read it, so this reference may be incomplete here:",
+                "\n".join(f"- {cell(u['what'])} <sub>[{u['file'].split('/')[-1]}](../{u['file']})</sub>" for u in facts["unresolved"])]
     for r in facts["routes"]:
         s = specs[r["id"]]
         params = {p["name"]: p for p in s["params"]}
@@ -137,7 +140,7 @@ def api_md(facts, specs, observed, title, swagger):
             if (x["status"], code) in seen:
                 continue
             seen.add((x["status"], code))
-            rows.append(f"| {x['status']} | {f'`{code}`' if code else ''} | {cell(when.get((x['status'], code), 'An unexpected error or panic in the service.'))} | {type_name(x.get('body_schema') or {})} |")
+            rows.append(f"| {x['status']} | {f'`{code}`' if code else ''} | {cell(when.get((x['status'], code), 'An unexpected error or panic in the service.'))} | {type_name(x['body_schema']) if x.get('body_schema') else 'text' if x.get('body_type') == 'text/plain' else 'any' if x.get('body_type') else 'not JSON or empty'} |")
         out.append("\n".join(rows))
         if d := check_diagram(r):
             out += ["The handler checks in this order and stops at the first problem:", d]
