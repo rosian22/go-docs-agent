@@ -30,7 +30,7 @@ main{padding:14px 16px;max-width:1500px;margin:auto}
 .mut{color:var(--ink2)}
 pre{margin:4px 0;padding:8px 10px;background:var(--code);border-radius:6px;overflow:auto;max-height:420px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace}
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--ink2);font-weight:600;font-size:12px}
-.scroll{overflow-x:auto}.tight td{white-space:nowrap}.tight td:nth-child(5){white-space:normal;min-width:240px}
+.scroll{overflow-x:auto}.tight td{white-space:nowrap}
 summary{cursor:pointer;padding:3px 0}
 .work{list-style:none;margin:0;padding:0}.work li{display:flex;gap:8px;padding:3px 0}.work .num{margin-left:auto}
 .claim{border-left:3px solid currentColor;padding:2px 0 2px 10px;margin:10px 0}.claim>*{color:var(--ink)}.claim p{margin:2px 0}
@@ -146,8 +146,8 @@ function logRow(e,run){const{verdicts,already_confirmed,attempt,transcript,...re
  const head=[el("span",{class:"mut"},clock(e.ts)+" "),icon(e.ok?"done":"failed")," "+e.kind.replace("_"," ")+": "+e.name+(e.duration?` (${dur(e.duration)})`:"")];
  return body.length?more("log"+run+e.id,head,()=>el("pre",null,body.map(([k,v])=>k+": "+str(v)).join("\n"))):el("div",{style:"padding:3px 0 3px 15px"},head)}
 
-function runsView(){return el("section",{class:"card scroll"},el("h2",null,"All runs"),el("p",{class:"mut",style:"margin:0 0 8px"},"The documented commit is the version of the Go service that was read. It stays the same until someone changes that service."),el("table",{class:"tight"},el("thead",null,el("tr",null,["Run","Status","Why it ran","Documented commit","Result","Started","Time","Model","Calls","Sent back","Tokens in","Tokens out",""].map(x=>el("th",null,x)))),
- el("tbody",null,runs.map((r,i)=>el("tr",null,[el("button",{class:"link",on:()=>open(r.id)},r.id),tag(r.status),r.why,(r.source_sha||r.base_sha||"").slice(0,7),r.status==="done"?r.result:r.status==="failed"?(r.error||"").split("\n")[0]:"",when(r.created),dur((r.finished||r.updated)-r.created),r.model,n(r.llm_calls),n(r.retries),n(r.tokens_in),n(r.tokens_out),
+function runsView(){return el("section",{class:"card scroll"},el("h2",null,"All runs"),el("p",{class:"mut",style:"margin:0 0 8px"},"The documented commit is the version of the Go service that was read. It stays the same until someone changes that service."),el("table",{class:"tight"},el("thead",null,el("tr",null,["Run","Status","Why it ran","Documented commit","Started","Time","Model","Calls","Sent back","Tokens in","Tokens out",""].map(x=>el("th",null,x)))),
+ el("tbody",null,runs.map((r,i)=>el("tr",null,[el("button",{class:"link",on:()=>open(r.id)},r.id),tag(r.status),r.why,(r.source_sha||r.base_sha||"").slice(0,7),when(r.created),dur((r.finished||r.updated)-r.created),r.model,n(r.llm_calls),n(r.retries),n(r.tokens_in),n(r.tokens_out),
   runs[i+1]&&el("button",{title:"Compare with the run before it",on:()=>{cmp=[runs[i+1].id,r.id];cmpData=null;show("compare")}},"Compare")].map(x=>el("td",null,x)))))))}
 
 function compareView(){

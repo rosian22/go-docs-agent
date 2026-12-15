@@ -3,11 +3,8 @@ package main
 import (
 	"go/ast"
 	"go/constant"
-	"go/parser"
 	"go/token"
 	"go/types"
-	"io/fs"
-	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -309,25 +306,4 @@ func (x *extractor) buildSchemas() {
 		a, b := x.facts.Fields[i], x.facts.Fields[j]
 		return a.File < b.File || a.File == b.File && a.Line < b.Line
 	})
-}
-
-func (x *extractor) findTests() {
-	_ = filepath.WalkDir(x.root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(p, "_test.go") {
-			return nil
-		}
-		f, err := parser.ParseFile(x.fset, p, nil, parser.ParseComments)
-		if err != nil {
-			return nil
-		}
-		for _, d := range f.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok && strings.HasPrefix(fd.Name.Name, "Test") {
-				x.addSymbol(f.Name.Name, fd.Name.Name, "test", fd, fd.Doc, "")
-				file, _ := x.pos(fd.Pos())
-				x.facts.Tests = append(x.facts.Tests, file+"#"+fd.Name.Name)
-			}
-		}
-		return nil
-	})
-	sort.Strings(x.facts.Tests)
 }

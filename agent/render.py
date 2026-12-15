@@ -38,6 +38,36 @@ def section_md(sid, blocks, facts, extra=""):
     return "\n\n".join(out) + "\n"
 
 
+def code(text):
+    """A code span that survives backticks in the text and pipes in a table."""
+    text = text.replace("|", "\\|")
+    return f"`` {text} ``" if "`" in text else f"`{text}`"
+
+
+def tests_md(facts, untested):
+    """What the tests try, as written in the test code."""
+    tests = facts["tests"]
+    if not tests:
+        return "\n## What the tests check\n\nThere are no Go tests.\n"
+    out = ["", "## What the tests check", "This list is read from the test code, not written by a model. A test proves only the values shown here."]
+    if untested:
+        out.append("These error codes do not appear in any test file: " + ", ".join(f"`{c}`" for c in untested) + ".")
+    for file in dict.fromkeys(t["file"] for t in tests):
+        out.append(f"### {file}")
+        for t in (t for t in tests if t["file"] == file):
+            out.append(f"**`{t['name']}`** <sub>[{file.split('/')[-1]}:{t['line']}](../{file}#L{t['line']})</sub>")
+            for c in t["checks"]:
+                if c.get("name"):
+                    out.append(f"Case \"{c['name']}\":")
+                if rows := c.get("rows"):
+                    out.append("\n".join(["| " + " | ".join(c["columns"]) + " |", "|" + "---|" * len(c["columns"])] + ["| " + " | ".join(code(v) if v else "" for v in row) + " |" for row in rows]))
+                plain = lambda v: code(v).replace("\\|", "|")
+                lines = [f"- Uses {plain(u)}" for u in c.get("uses", [])] + [f"- Fails if {plain(f)}" for f in c.get("fails_if", [])]
+                if lines:
+                    out.append("\n".join(lines))
+    return "\n\n".join(out) + "\n"
+
+
 def package_diagram(facts):
     ids = {p["path"]: f"p{i}" for i, p in enumerate(facts["packages"])}
     lines = ["```mermaid", "flowchart LR"] + [f'  {ids[p["path"]]}["{p["dir"]}"]' for p in facts["packages"]]
@@ -84,6 +114,8 @@ def api_md(facts, specs, observed, title, swagger):
     cell = lambda t: re.sub(r"\s+", " ", str(t)).replace("|", "\\|")
     out = [NOTE, f"# {title} reference", "The same information as a machine-readable file: [swagger.yaml](swagger/swagger.yaml) and [swagger.json](swagger/swagger.json).",
            "The examples are real answers, recorded from the running service while these docs were generated."]
+    if works := [h for h in observed.get("head", []) if h["status"] < 400]:
+        out.append("`HEAD` works too, without a body: " + ", ".join(f"`{h['request']}` returned {h['status']}" for h in works) + ".")
     for r in facts["routes"]:
         s = specs[r["id"]]
         params = {p["name"]: p for p in s["params"]}

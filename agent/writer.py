@@ -4,7 +4,7 @@ import re
 
 from .text import real_quote, sentences, squash
 
-VERSION = "writer-7"
+VERSION = "writer-8"
 JUDGE_VERSION = "judge-4"
 WRITE_SYSTEM = """You write documentation for a Go HTTP service, for an engineer who has never seen it. You get source code, each piece under its cite key.
 
@@ -13,6 +13,7 @@ Rules:
 - You see only a part of the code. Never write that the service lacks something only because you do not see it. The complete lists show what exists.
 - Every block lists the keys that prove it in cites. Cite the code that does the thing, not code nearby. Never write cite keys inside text.
 - Write specific facts: exact names, limits, defaults, order of steps, and how rounding works. No filler, no praise, no advice that the code does not support.
+- Never say what the tests check, cover or miss. The test cases are read from the test code and added automatically. How to run the tests is fine.
 - Use only numbers that appear in the cited source. Never calculate example values; real examples are added automatically.
 - Put code names, paths and commands in `backticks`, spelled exactly as in the source.
 - One idea per block, at most 3 sentences. Do not repeat what another block already says. Short, plain English sentences. No Markdown headings, tables or links inside text.
@@ -40,6 +41,12 @@ def makefile_targets(files):
 
 def _codes(facts):
     return sorted({(r.get("consts") or {}).get("code") for route in facts["routes"] for r in route["responses"] + facts["global_responses"]} - {None})
+
+
+def codes_without_test(root, facts):
+    """Error codes that no test file contains as a string. `internal` alone is often just a folder."""
+    text = "\n".join(p.read_text(errors="replace") for p in root.rglob("*_test.go"))
+    return [c for c in _codes(facts) if f'"{c}"' not in text and f"`{c}`" not in text]
 
 
 def _in_dirs(facts, *kinds):
@@ -78,8 +85,8 @@ SECTIONS = {
                    "brief": "Configuration with defaults, how to run it, how to test it, how the Docker image is built and what it contains, timeouts, shutdown behaviour, health check and logs. Point out version differences between files if there are any. 8 to 14 blocks.",
                    "must": lambda f, files: [e["name"] for e in f["env_vars"]] + [f"make {t}" for t in makefile_targets(files)]},
     "changing-safely": {"file": "changing-safely.md", "title": "Changing the service safely", "files": [],
-                        "symbols": lambda f: sorted(set(_in_dirs(f, "test")) | {k for k in _slices(f) if f["symbols"][k]["kind"] != "type"} | {k for k in _router(f) if "main" not in k}),
-                        "brief": "What a person changing this code must know: which tests protect which behaviour, which behaviour has no test, values that must be changed in more than one place, and comments in the code that state a deliberate decision such as privacy or rounding. 6 to 12 blocks.",
+                        "symbols": lambda f: sorted({k for k in _slices(f) if f["symbols"][k]["kind"] != "type"} | {k for k in _router(f) if "main" not in k}),
+                        "brief": "What a person changing this code must know: values that must be changed in more than one place, what callers notice when a check, a limit or a rounding rule changes, and comments in the code that state a deliberate decision such as privacy or rounding. 5 to 10 blocks.",
                         "must": lambda f, files: []},
 }
 
@@ -120,17 +127,21 @@ def observed_notes(observed, routes=None, router=True) -> str:
 
 def complete_lists(facts) -> str:
     """What exists, from the parser. Without it, "not in the code I was shown" turns into "does not exist"."""
-    tests = [k.split("#")[1] for k in _in_dirs(facts, "test")]
-    lists = {"routes": [r["id"] for r in facts["routes"]], "environment variables": [e["name"] for e in facts["env_vars"]], "error codes": _codes(facts), "tests": tests}
+    lists = {"routes": [r["id"] for r in facts["routes"]], "environment variables": [e["name"] for e in facts["env_vars"]], "error codes": _codes(facts)}
     return "".join(f"- complete list of {name}: {', '.join(dict.fromkeys(items)) or 'none'}\n" for name, items in lists.items())
+
+
+def head_notes(observed, routes=None) -> str:
+    """Go answers HEAD on every GET route, which the code does not show."""
+    return "".join(f"- HEAD on a GET route: {h['request']} -> {h['status']}\n" for h in observed.get("head", []) if routes is None or h["route"] in routes)
 
 
 def notes_for(sid, observed, facts) -> str:
     if sid == "operations":
-        return complete_lists(facts).strip()
+        return (complete_lists(facts) + head_notes(observed)).strip()
     chain = [k.split("#")[1] for k in facts.get("middleware", [])]
     order = f"- order of every request: {', then '.join(chain)}, then the router, then the handler\n" if chain else ""
-    return complete_lists(facts) + order + observed_notes(observed, routes=[] if sid == "architecture" else None, router=sid in ("errors", "architecture"))
+    return complete_lists(facts) + order + head_notes(observed) + observed_notes(observed, routes=[] if sid == "architecture" else None, router=sid in ("errors", "architecture"))
 
 
 def _obj(props):
@@ -221,6 +232,18 @@ OK_WORDS = set("""GET POST PUT PATCH DELETE HEAD HTTP JSON curl docker localhost
 application json text plain charset utf Content-Type Content Type Allow error string int""".split())
 
 
+# What the tests check is listed from the test code. Without this, models guess, and the guesses are the most common mistake.
+TEST_WORD = re.compile(r"\bTest[A-Z]\w*|_test\.go|\b(?:un)?tests?\b|\b(?:un)?tested\b|\btest coverage\b", re.I)
+RUNS_TESTS = re.compile(r"`(?:go vet|make)\b[^`]*`|\bgo test\b|\bmake [\w-]*(?:test|check)\b")
+TEST_CLAIM = re.compile(r"\btests?\b[^.]*\b(?:pin|cover|verif|check that|assert|confirm|protect|prove|guard|ensure|guarantee|catch|expect)\w*|\b(?:covered|checked|verified|protected|pinned) by\b[^.]*\btests?\b", re.I)
+ONLY_GET = re.compile(r"(?:\b(?:other than|except(?: for)?|besides|only(?: accepts?| supports?| allows?)?|not)\s+`?|\bnon-`?)GET\b|\b(?:any|every|all) other (?:\w+ or )?methods?\b", re.I)
+
+
+def test_claim(text):
+    """The sentence that says something about the tests, apart from how to run them."""
+    return next((s for s in sentences(text) if TEST_WORD.search(s) and (not RUNS_TESTS.search(s) or TEST_CLAIM.search(s))), None)
+
+
 def numbers(text):
     return {n.replace(",", "") for n in NUMBER.findall(text)}
 
@@ -229,16 +252,20 @@ def norm(n):
     return str(float(n))
 
 
-def check_blocks(sid, blocks, src, must, facts, files, router, corpus) -> list:
+def check_blocks(sid, blocks, src, must, facts, files, observed, corpus) -> list:
     """Returns [(block id or None, problem)]."""
-    problems = []
+    problems, router, head = [], observed["router"], [h for h in observed.get("head", []) if h["status"] < 400]
     statuses = {str(r["status"]) for route in facts["routes"] for r in route["responses"] + facts["global_responses"]} | {str(r["status"]) for r in router}
     known_paths = [re.compile("^" + re.sub(r"\\\{\w+\\\}", r"[^/]+", re.escape(r["path"])) + "$") for r in facts["routes"]]
-    observed = {r["request"].split(" ", 1)[1] for r in router}
+    called = {r["request"].split(" ", 1)[1] for r in router}
     for i, b in enumerate(blocks, 1):
         if m := ABSENT.search(b["text"]):
             problems.append((i, f"\"{m[0]}\" says that something does not exist. Say what exists instead, or delete the sentence. Routes: {', '.join(r['id'] for r in facts['routes'])}. "
                                 f"Environment variables: {', '.join(e['name'] for e in facts['env_vars']) or 'none'}"))
+        if claim := test_claim(b["text"]):
+            problems.append((i, f"\"{claim}\" talks about the tests. Their cases are listed automatically from the test code. Describe the behaviour itself, or delete the sentence"))
+        if head and (wrong := next((s for s in sentences(b["text"]) if ONLY_GET.search(s) and "HEAD" not in s), None)):
+            problems.append((i, f"\"{wrong}\" forgets HEAD, which works too: {head[0]['request']} returned {head[0]['status']}. Say \"GET and HEAD\""))
         if leaked := re.search(r"\bcites\b|\.go#\w", b["text"]):
             problems.append((i, f"the text contains a cite key or \"{leaked[0]}\"; cite keys belong in cites only"))
         bad = [c for c in b["cites"] if c not in src]
@@ -257,7 +284,7 @@ def check_blocks(sid, blocks, src, must, facts, files, router, corpus) -> list:
                 problems.append((i, f"`{code}` uses names that are not in the code: {', '.join(unknown)}"))
         for path in re.findall(r"\b(?:GET|POST|PUT|PATCH|DELETE) (/[^\s`\"',;)]*)", b["text"]):
             path = path.split("?")[0].rstrip(".") or "/"
-            if path not in observed and not any(p.match(path) for p in known_paths) and path not in [r["path"] for r in facts["routes"]]:
+            if path not in called and not any(p.match(path) for p in known_paths) and path not in [r["path"] for r in facts["routes"]]:
                 problems.append((i, f"route {path} does not exist"))
     text = "\n".join(b["heading"] + " " + b["text"] for b in blocks)
     for m in must:

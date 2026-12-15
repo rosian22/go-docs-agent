@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from agent import analyst, machine, publish, report, text, ui, writer
+from agent import analyst, machine, publish, render, report, text, ui, writer
 from agent.config import Config, ConfigError
 from agent.llm import LLMBadOutput, LLMMisconfigured, LLMUnavailable
 from agent.machine import Machine
@@ -241,11 +241,11 @@ def test_writer_and_judge_see_what_exists(bench):
     _, _, m = bench.run()
     facts = m.ctx["facts"]
     notes = writer.notes_for("operations", m.ctx["observed"], facts)
-    assert all(r["id"] in notes for r in facts["routes"]) and "complete list of tests: Test" in notes
+    assert all(r["id"] in notes for r in facts["routes"]) and "tests" not in notes
     src, must = m.context_for("operations")
     assert any("HandleFunc" in text or "Handle(" in text for text in src.values())
     blocks = [{"heading": "", "style": "paragraph", "text": "No health check endpoint is defined.", "cites": [next(iter(src))]}]
-    found = writer.check_blocks("operations", blocks, src, [], facts, {}, m.ctx["observed"]["router"], "")
+    found = writer.check_blocks("operations", blocks, src, [], facts, {}, m.ctx["observed"], "")
     assert len(found) == 1 and "does not exist" in found[0][1] and facts["routes"][0]["id"] in found[0][1]
 
 
@@ -507,13 +507,63 @@ def test_docs_checks_catch_invented_facts(bench):
     src, _ = m.context_for("errors")
     key = next(k for k in src if k.endswith("#item"))
     ctx = m.ctx
-    check = lambda text: [p for _, p in writer.check_blocks("errors", [{"heading": "", "style": "bullet", "text": text, "cites": [key]}], src, [], ctx["facts"], ctx["files"], ctx["observed"]["router"], m.corpus())]
+    check = lambda text: [p for _, p in writer.check_blocks("errors", [{"heading": "", "style": "bullet", "text": text, "cites": [key]}], src, [], ctx["facts"], ctx["files"], ctx["observed"], m.corpus())]
     assert check("A `size` below 1 returns 400 with `bad_size`.") == []
     assert "number 42" in check("The limit is 42.")[0]
     assert "not in the code" in check("It calls `frobnicate`.")[0]
     assert "does not exist" in check("Use GET /orders instead.")[0]
     assert check("The example GET /items/7 works.") == []
-    assert check("See `go.mod` and `shop_test.go`.") == []
+    assert check("See `go.mod` and `shop.go`.") == []
+    assert "listed automatically" in check("The tests pin the limit.")[0]
+    assert "HEAD /items returned 200" in check("Any method other than GET returns 405.")[0]
+    assert "HEAD" in check("Any other path or method is answered by the router.")[0]
+    assert check("Any method other than GET and HEAD returns 405.") == []
+    assert check("Any other path returns 404.") == []
+
+
+@pytest.mark.parametrize("text, claim", [
+    ("The tests pin both rounding rules.", True),
+    ("`TestConvert` needs new values when a rate changes.", True),
+    ("The order of the checks is covered by a test.", True),
+    ("The panic answer is untested.", True),
+    ("`make check` runs the tests, which protect the order of the checks.", True),
+    ("`make check` runs `go vet ./...` and then the tests.", False),
+    ("Run `go test ./...` to run all tests.", False),
+    ("Covers make run, make test.", False),
+    ("The tests make sure that prices round down.", True),
+    ("The latest price is returned.", False),
+])
+def test_claims_about_the_tests(text, claim):
+    """Four of five mistakes in one run were guesses about what the tests cover."""
+    assert bool(writer.test_claim(text)) == claim
+
+
+def test_the_docs_list_the_real_test_cases(bench):
+    _, _, m = bench.run()
+    text = (m.repo / "docs/changing-safely.md").read_text()
+    assert '- Uses `httptest.NewRequest("GET", "/items/8", nil)`' in text and "- Fails if `rec.Code != 404`" in text
+    assert "do not appear in any test file: `bad_id`, `bad_size`, `no_item`." in text
+    assert not any("_test.go" in k for k in m.context_for("changing-safely")[0])
+
+
+def test_a_folder_name_is_not_a_tested_error_code(tmp_path):
+    (tmp_path / "a_test.go").write_text('import "shop/internal/shop"\nvar want = "bad_id"\n')
+    facts = {"routes": [{"responses": [{"consts": {"code": c}} for c in ("internal", "bad_id")]}], "global_responses": []}
+    assert writer.codes_without_test(tmp_path, facts) == ["internal"]
+
+
+def test_test_cases_survive_markdown():
+    facts = {"tests": [{"name": "TestA", "file": "a_test.go", "line": 3, "checks": [{"name": "one", "columns": ["in", "want"], "rows": [['"a|b"', "`x`"]], "fails_if": ["a || b"]}]}]}
+    text = render.tests_md(facts, [])
+    assert '| `"a\\|b"` | `` `x` `` |' in text and "- Fails if `a || b`" in text and 'Case "one":' in text
+    assert "There are no Go tests." in render.tests_md({"tests": []}, [])
+
+
+def test_head_is_tried_on_the_running_service(bench):
+    _, _, m = bench.run()
+    assert [(h["request"], h["status"]) for h in m.ctx["observed"]["head"]] == [("HEAD /items", 200), ("HEAD /items/7", 200)]
+    assert "HEAD /items/7 -> 200" in writer.notes_for("errors", m.ctx["observed"], m.ctx["facts"])
+    assert "`HEAD /items` returned 200" in (m.repo / "docs/api.md").read_text()
 
 
 def test_secrets_never_reach_the_trace(tmp_path):
@@ -633,7 +683,7 @@ def test_each_role_calls_its_own_provider(servers):
             return (400, {"type": "error", "error": {"type": "invalid_request_error", "message": error}}) if error else (200, GOOD)
         return answer
     # Like the real ones: this GPT cannot stop thinking, and this Claude knows only its own way to do it.
-    openai = servers(reply("openai", lambda b: "reasoning_effort does not support 'none' with this model" if b.get("reasoning_effort") == "none" else ""))
+    openai = servers(reply("openai", lambda b: "Reasoning is mandatory for this endpoint and cannot be disabled." if b.get("reasoning_effort") == "none" else ""))
     claude = servers(reply("anthropic", lambda b: "thinking.type: disabled is not supported" if b.get("thinking") == {"type": "disabled"} else ""))
     cfg = Config.load(LOCAL | CLOUD | {
         "LOCAL_BASE_URL": servers(reply("local", lambda b: "")) + "/v1", "OPENAI_BASE_URL": openai + "/v1", "ANTHROPIC_BASE_URL": claude, "WRITER_LLM": "openai", "JUDGE_LLM": "anthropic",
