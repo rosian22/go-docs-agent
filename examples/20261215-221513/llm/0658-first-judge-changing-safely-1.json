@@ -1,0 +1,141 @@
+{
+  "system": "You check documentation against source code. You did not write it, and you should expect mistakes.\n\nFor each numbered claim, read the source and decide:\n- supported: the source shows that every part of the claim is true.\n- unsupported: any part is wrong, even one word such as \"missing\", \"invalid\", \"always\" or \"only\", or the source does not show it. Say which part and what the code really does.\nThe source is only a part of the service. Not seeing something there does not prove that it does not exist. A claim that something is missing, not defined or not tested is supported only if the complete lists or the code itself prove it. The lists are complete: if a claim says that something on them does not exist, it is unsupported.\nCheck direction and order carefully: rounding up or down, which check runs first, > or >=, before or after conversion, always or only sometimes. Check units too: an amount in a response is in the currency itself, even if the code calculates in minor units.\nEvery line starts with its number. line is the number of the one line that decides the matter.\nreason: for an unsupported claim, one short sentence that says what the code really does. For a supported claim, leave it empty (\"\").",
+  "user": "Source code:\n\n### internal/catalog/pricing.go#Convert\n1: // Convert turns an amount in RON bani into the target currency, rounded half\n2: // away from zero to the currency's display precision.\n3: func Convert(bani int64, to Currency) float64 {\n4: \tscale := math.Pow10(fractionDigits[to])\n5: \treturn math.Round(float64(bani)/100*fxRates[to]*scale) / scale\n6: }\n\n### internal/catalog/pricing.go#EUR\n7: \tEUR Currency = \"EUR\"\n\n### internal/catalog/pricing.go#HUF\n8: \tHUF Currency = \"HUF\"\n\n### internal/catalog/pricing.go#ParseCurrency\n9: // ParseCurrency accepts a currency code in any letter case.\n10: func ParseCurrency(s string) (Currency, error) {\n11: \tc := Currency(strings.ToUpper(strings.TrimSpace(s)))\n12: \tif _, ok := fxRates[c]; !ok {\n13: \t\treturn \"\", fmt.Errorf(\"unsupported currency %q\", s)\n14: \t}\n15: \treturn c, nil\n16: }\n\n### internal/catalog/pricing.go#RON\n17: \tRON Currency = \"RON\"\n\n### internal/catalog/pricing.go#fractionDigits\n18: // fractionDigits is the display precision of each currency.\n19: var fractionDigits = map[Currency]int{\n20: \tRON: 2,\n21: \tEUR: 2,\n22: \tHUF: 0,\n23: }\n\n### internal/catalog/pricing.go#fxRates\n24: // fxRates are indicative rates, in units of the currency for 1 RON.\n25: // They are fixed for the PoC.\n26: var fxRates = map[Currency]float64{\n27: \tRON: 1,\n28: \tEUR: 0.2012,\n29: \tHUF: 79.45,\n30: }\n\n### internal/catalog/product.go#Product.UnitPrice\n31: // UnitPrice is the price of one unit in RON bani after the discount.\n32: // Integer division rounds the discounted price down.\n33: func (p Product) UnitPrice() int64 {\n34: \tif p.DiscountPercent <= 0 {\n35: \t\treturn p.PriceMinor\n36: \t}\n37: \treturn p.PriceMinor * int64(100-p.DiscountPercent) / 100\n38: }\n\n### internal/catalog/store.go#ErrNotFound\n39: var ErrNotFound = errors.New(\"product not found\")\n\n### internal/catalog/store.go#NewStore\n40: func NewStore(products []Product) *Store {\n41: \tsorted := slices.Clone(products)\n42: \tslices.SortFunc(sorted, func(a, b Product) int { return cmp.Compare(a.ID, b.ID) })\n43: \treturn &Store{products: sorted}\n44: }\n\n### internal/catalog/store.go#SeedProducts\n45: // SeedProducts is the fixed catalog the PoC serves.\n46: func SeedProducts() []Product {\n47: \treturn []Product{\n48: \t\t{\n49: \t\t\tID:          1,\n50: \t\t\tSlug:        \"nimbus-14-laptop\",\n51: \t\t\tName:        \"Nimbus 14 Laptop\",\n52: \t\t\tDescription: \"14-inch ultralight laptop for everyday work.\",\n53: \t\t\tCategory:    CategoryElectronics,\n54: \t\t\tPriceMinor:  349999,\n55: \t\t\tStock:       12,\n56: \t\t\tRating:      4.6,\n57: \t\t\tSpecs: LaptopSpecs{\n58: \t\t\t\tBrand:          \"Nimbus\",\n59: \t\t\t\tCPU:            \"8-core 3.2 GHz\",\n60: \t\t\t\tRAMGB:          16,\n61: \t\t\t\tStorageGB:      512,\n62: \t\t\t\tScreenInches:   14,\n63: \t\t\t\tWarrantyMonths: 24,\n64: \t\t\t},\n65: \t\t},\n66: \t\t{\n67: \t\t\tID:              2,\n68: \t\t\tSlug:            \"the-pragmatic-gopher\",\n69: \t\t\tName:            \"The Pragmatic Gopher\",\n70: \t\t\tDescription:     \"A practical guide to writing maintainable Go services.\",\n71: \t\t\tCategory:        CategoryBooks,\n72: \t\t\tPriceMinor:      8990,\n73: \t\t\tDiscountPercent: 20,\n74: \t\t\tStock:           3,\n75: \t\t\tRating:          4.8,\n76: \t\t\tSpecs: BookSpecs{\n77: \t\t\t\tAuthor:   \"Jane Gopher\",\n78: \t\t\t\tPages:    312,\n79: \t\t\t\tISBN:     \"978-0-00-000000-2\",\n80: \t\t\t\tLanguage: \"en\",\n81: \t\t\t\tFormat:   \"paperback\",\n82: \t\t\t},\n83: \t\t},\n84: \t\t{\n85: \t\t\tID:          3,\n86: \t\t\tSlug:        \"basic-cotton-tee\",\n87: \t\t\tName:        \"Basic Cotton Tee\",\n88: \t\t\tDescription: \"Regular-fit crew neck t-shirt.\",\n89: \t\t\tCategory:    CategoryFashion,\n90: \t\t\tPriceMinor:  5900,\n91: \t\t\tStock:       0,\n92: \t\t\tRating:      4.1,\n93: \t\t\tSpecs: ApparelSpecs{\n94: \t\t\t\tSizes:    []string{\"S\", \"M\", \"L\", \"XL\"},\n95: \t\t\t\tColor:    \"navy\",\n96: \t\t\t\tMaterial: \"100% cotton\",\n97: \t\t\t},\n98: \t\t},\n99: \t}\n100: }\n\n### internal/catalog/store.go#Store.Get\n101: func (s *Store) Get(id int) (Product, error) {\n102: \tfor _, p := range s.products {\n103: \t\tif p.ID == id {\n104: \t\t\treturn p, nil\n105: \t\t}\n106: \t}\n107: \treturn Product{}, ErrNotFound\n108: }\n\n### internal/catalog/store.go#Store.List\n109: // List returns every product, ordered by ID.\n110: func (s *Store) List() []Product {\n111: \treturn slices.Clone(s.products)\n112: }\n\n### internal/httpapi/handlers.go#defaultQty\n113: \tdefaultQty = 1\n\n### internal/httpapi/handlers.go#handlers.healthz\n114: func (h *handlers) healthz(w http.ResponseWriter, _ *http.Request) {\n115: \twriteJSON(w, http.StatusOK, HealthResponse{Status: \"ok\"})\n116: }\n\n### internal/httpapi/handlers.go#handlers.index\n117: func (h *handlers) index(w http.ResponseWriter, _ *http.Request) {\n118: \tproducts := h.store.List()\n119: \tresp := IndexResponse{\n120: \t\tCount:    len(products),\n121: \t\tProducts: make([]ProductSummary, 0, len(products)),\n122: \t}\n123: \tfor _, p := range products {\n124: \t\tresp.Products = append(resp.Products, ProductSummary{\n125: \t\t\tID:       p.ID,\n126: \t\t\tSlug:     p.Slug,\n127: \t\t\tName:     p.Name,\n128: \t\t\tCategory: string(p.Category),\n129: \t\t\tPrice:    money(p.UnitPrice(), catalog.RON),\n130: \t\t\tInStock:  p.Stock > 0,\n131: \t\t\tURL:      fmt.Sprintf(\"/products/%d\", p.ID),\n132: \t\t})\n133: \t}\n134: \twriteJSON(w, http.StatusOK, resp)\n135: }\n\n### internal/httpapi/handlers.go#handlers.product\n136: func (h *handlers) product(w http.ResponseWriter, r *http.Request) {\n137: \tid, err := strconv.Atoi(r.PathValue(\"id\"))\n138: \tif err != nil || id < 1 {\n139: \t\twriteError(w, http.StatusBadRequest, \"invalid_id\", \"id must be a positive integer\")\n140: \t\treturn\n141: \t}\n\n142: \tquery := r.URL.Query()\n\n143: \tcurrency := catalog.RON\n144: \tif raw := query.Get(\"currency\"); raw != \"\" {\n145: \t\tif currency, err = catalog.ParseCurrency(raw); err != nil {\n146: \t\t\twriteError(w, http.StatusBadRequest, \"invalid_currency\", \"currency must be one of RON, EUR, HUF\")\n147: \t\t\treturn\n148: \t\t}\n149: \t}\n\n150: \tqty := defaultQty\n151: \tif raw := query.Get(\"qty\"); raw != \"\" {\n152: \t\tif qty, err = strconv.Atoi(raw); err != nil || qty < 1 || qty > maxQty {\n153: \t\t\twriteError(w, http.StatusBadRequest, \"invalid_qty\", fmt.Sprintf(\"qty must be an integer between 1 and %d\", maxQty))\n154: \t\t\treturn\n155: \t\t}\n156: \t}\n\n157: \tp, err := h.store.Get(id)\n158: \tif errors.Is(err, catalog.ErrNotFound) {\n159: \t\twriteError(w, http.StatusNotFound, \"product_not_found\", fmt.Sprintf(\"product %d does not exist\", id))\n160: \t\treturn\n161: \t}\n162: \tif err != nil {\n163: \t\twriteError(w, http.StatusInternalServerError, \"internal\", \"internal server error\")\n164: \t\treturn\n165: \t}\n\n166: \tunit := p.UnitPrice()\n167: \tresp := ProductResponse{\n168: \t\tID:          p.ID,\n169: \t\tSlug:        p.Slug,\n170: \t\tName:        p.Name,\n171: \t\tDescription: p.Description,\n172: \t\tCategory:    string(p.Category),\n173: \t\tUnitPrice:   money(unit, currency),\n174: \t\tQuantity:    qty,\n175: \t\tTotal:       money(unit*int64(qty), currency),\n176: \t\tStock:       p.Stock,\n177: \t\tAvailable:   p.Stock >= qty,\n178: \t\tRating:      p.Rating,\n179: \t\tSpecs:       p.Specs,\n180: \t}\n181: \tif p.DiscountPercent > 0 {\n182: \t\tlist := money(p.PriceMinor, currency)\n183: \t\tresp.ListPrice = &list\n184: \t\tresp.DiscountPercent = p.DiscountPercent\n185: \t}\n186: \twriteJSON(w, http.StatusOK, resp)\n187: }\n\n### internal/httpapi/handlers.go#maxQty\n188: \tmaxQty     = 10\n\n### internal/httpapi/handlers.go#money\n189: func money(bani int64, c catalog.Currency) Money {\n190: \treturn Money{Amount: catalog.Convert(bani, c), Currency: string(c)}\n191: }\n\n### internal/httpapi/middleware.go#logRequests\n192: // logRequests writes one access-log line per request.\n193: // Data minimisation (GDPR): only method, path, status and duration are logged;\n194: // query strings and client IPs are left out on purpose.\n195: func logRequests(logger *slog.Logger, next http.Handler) http.Handler {\n196: \treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n197: \t\tstart := time.Now()\n198: \t\trec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}\n199: \t\tnext.ServeHTTP(rec, r)\n200: \t\tlogger.Info(\"request\",\n201: \t\t\t\"method\", r.Method,\n202: \t\t\t\"path\", r.URL.Path,\n203: \t\t\t\"status\", rec.status,\n204: \t\t\t\"duration_ms\", time.Since(start).Milliseconds(),\n205: \t\t)\n206: \t})\n207: }\n\n### internal/httpapi/middleware.go#recoverPanics\n208: func recoverPanics(logger *slog.Logger, next http.Handler) http.Handler {\n209: \treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n210: \t\tdefer func() {\n211: \t\t\tv := recover()\n212: \t\t\tif v == nil {\n213: \t\t\t\treturn\n214: \t\t\t}\n215: \t\t\tif v == http.ErrAbortHandler {\n216: \t\t\t\tpanic(v)\n217: \t\t\t}\n218: \t\t\tlogger.Error(\"panic\", \"path\", r.URL.Path, \"panic\", v, \"stack\", string(debug.Stack()))\n219: \t\t\twriteError(w, http.StatusInternalServerError, \"internal\", \"internal server error\")\n220: \t\t}()\n221: \t\tnext.ServeHTTP(w, r)\n222: \t})\n223: }\n\n### internal/httpapi/middleware.go#statusRecorder.Unwrap\n224: func (r *statusRecorder) Unwrap() http.ResponseWriter {\n225: \treturn r.ResponseWriter\n226: }\n\n### internal/httpapi/middleware.go#statusRecorder.WriteHeader\n227: func (r *statusRecorder) WriteHeader(code int) {\n228: \tr.status = code\n229: \tr.ResponseWriter.WriteHeader(code)\n230: }\n\n### internal/httpapi/responses.go#writeError\n231: func writeError(w http.ResponseWriter, status int, code, message string) {\n232: \twriteJSON(w, status, ErrorResponse{Error: ErrorBody{Code: code, Message: message}})\n233: }\n\n### internal/httpapi/responses.go#writeJSON\n234: func writeJSON(w http.ResponseWriter, status int, v any) {\n235: \tw.Header().Set(\"Content-Type\", \"application/json; charset=utf-8\")\n236: \tw.WriteHeader(status)\n237: \t// The status line is already sent; an encoding error cannot be reported to the client.\n238: \t_ = json.NewEncoder(w).Encode(v)\n239: }\n\n### internal/httpapi/router.go#NewRouter\n240: // NewRouter returns the HTTP handler of the catalog service.\n241: func NewRouter(store *catalog.Store, logger *slog.Logger) http.Handler {\n242: \th := &handlers{store: store}\n\n243: \tmux := http.NewServeMux()\n244: \tmux.HandleFunc(\"GET /{$}\", h.index)\n245: \tmux.HandleFunc(\"GET /products/{id}\", h.product)\n246: \tmux.HandleFunc(\"GET /healthz\", h.healthz)\n\n247: \treturn logRequests(logger, recoverPanics(logger, mux))\n248: }\n\n### internal/catalog/product.go#CategoryBooks\n249: \tCategoryBooks       Category = \"books\"\n\n### internal/catalog/product.go#CategoryElectronics\n250: \tCategoryElectronics Category = \"electronics\"\n\n### internal/catalog/product.go#CategoryFashion\n251: \tCategoryFashion     Category = \"fashion\"\n\nComplete lists from a parser, and answers observed on the running service:\n252: - complete list of routes: GET /, GET /healthz, GET /products/{id}\n253: - complete list of environment variables: PORT\n254: - complete list of error codes: internal, invalid_currency, invalid_id, invalid_qty, product_not_found\n255: - complete list of calls to other systems and third-party libraries: none\n256: - order of every request: logRequests, then recoverPanics, then the router, then the handler\n257: - HEAD on a GET route: HEAD / -> 200\n258: - HEAD on a GET route: HEAD /healthz -> 200\n259: - HEAD on a GET route: HEAD /products/1 -> 200\n260: - `id` is well formed but unknown: GET /products/1000000 -> 404 product_not_found\n261: - `currency` is left out: GET /products/1 -> 200\n262: - `currency` is empty: GET /products/1?currency= -> 200\n263: - `currency` is invalid: GET /products/1?currency=zzz-invalid -> 400 invalid_currency\n264: - `currency` is in the other letter case: GET /products/1?currency=huf -> 200\n265: - `currency` has spaces around it: GET /products/1?currency=%20HUF%20 -> 200\n266: - `qty` is left out: GET /products/1 -> 200\n267: - `qty` is empty: GET /products/1?qty= -> 200\n268: - `qty` is invalid: GET /products/1?qty=zzz-invalid -> 400 invalid_qty\n269: - `qty` is one below the minimum: GET /products/1?qty=0 -> 400 invalid_qty\n270: - `qty` is one above the maximum: GET /products/1?qty=11 -> 400 invalid_qty\n271: - `id` is malformed and `currency` is invalid: GET /products/zzz-invalid?currency=zzz-invalid -> 400 invalid_id\n272: - `id` is malformed and `qty` is invalid: GET /products/zzz-invalid?qty=zzz-invalid -> 400 invalid_id\n273: - `id` is unknown and `currency` is invalid: GET /products/1000000?currency=zzz-invalid -> 400 invalid_currency\n274: - `id` is unknown and `qty` is invalid: GET /products/1000000?qty=zzz-invalid -> 400 invalid_qty\n275: - `currency` is invalid and `qty` is invalid: GET /products/1?currency=zzz-invalid&qty=zzz-invalid -> 400 invalid_currency\n\nClaims. An empty line starts a new paragraph, so \"it\" refers to the claim above.\n1. The supported currencies are defined in two places that must stay in step: the `RON`, `EUR` and `HUF` constants and the keys of `fxRates` and `fractionDigits`.\n2. `ParseCurrency` accepts a code only if it is a key of `fxRates`, so a new currency missing from `fractionDigits` would be accepted but rounded with precision 0.\n\n3. The error message for a bad currency lists \"RON, EUR, HUF\" as a literal string in the handler.\n4. Update that text whenever a currency is added or removed, because it is not generated from `fxRates`.\n\n5. The `qty` limit is set by `maxQty` and the error text is built from it, so changing `maxQty` changes both the validation and the message.\n6. The default quantity is `defaultQty`, and the handler reports `available` as `stock >= qty`.\n\n7. Callers see a change in the `qty` limit as a different 400 `invalid_qty` response for quantities at the edge.\n8. Callers also see a change in `available` when stock or the quantity limit changes.\n\n9. Prices are stored in RON bani and converted in `Convert`, which rounds half away from zero to the currency's display precision.\n10. The function `math.Round` is what makes this rounding, so changing it or the `fractionDigits` values changes every amount the API returns in that currency.\n\n11. The `fxRates` values are indicative and fixed for the PoC, as the comment on the variable says.\n12. Changing a rate changes every converted price, and callers will see different amounts with no change to the product data.\n\n13. `UnitPrice` applies the discount with integer division, so the discounted price is rounded down before any currency conversion.\n14. Changing this to rounding up or to float arithmetic changes the RON bani value that every price and total is built from.\n\n15. The access log deliberately omits query strings and client IPs for data minimisation under GDPR.\n16. Only method, path, status and duration are logged, so adding those fields is a privacy decision and not just a logging change.\n\n17. The middleware order is set in `NewRouter`: `logRequests` wraps `recoverPanics`, which wraps the mux.\n18. Reordering them changes whether panics are logged with the request line and whether a panic response is itself logged.\n\n19. `recoverPanics` re-raises `http.ErrAbortHandler` so the server can abort the connection, and turns any other panic into a 500 `internal` response.\n20. Removing that check changes how deliberate aborts behave.\n\nGive one verdict for each claim, 1 to 20.",
+  "answer": {
+    "verdicts": [
+      {
+        "id": 1,
+        "line": 26,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 2,
+        "line": 12,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 3,
+        "line": 146,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 4,
+        "line": 146,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 5,
+        "line": 152,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 6,
+        "line": 150,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 7,
+        "line": 152,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 8,
+        "line": 177,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 9,
+        "line": 5,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 10,
+        "line": 5,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 11,
+        "line": 25,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 12,
+        "line": 5,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 13,
+        "line": 37,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 14,
+        "line": 37,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 15,
+        "line": 193,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 16,
+        "line": 200,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 17,
+        "line": 247,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 18,
+        "line": 247,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 19,
+        "line": 215,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 20,
+        "line": 215,
+        "reason": "",
+        "verdict": "supported"
+      }
+    ]
+  },
+  "error": null,
+  "usage": {
+    "tokens_in": 7383,
+    "tokens_out": 531,
+    "tokens_reasoning": 0,
+    "served_by": "anthropic/claude-haiku-5.5 by Google",
+    "finish": "stop",
+    "cost": 0.0010038,
+    "duration": 3.2775216102600098,
+    "role": "judge",
+    "provider": "openrouter",
+    "reference_cost": 0.040152
+  }
+}

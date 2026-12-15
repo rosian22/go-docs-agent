@@ -1,0 +1,57 @@
+{
+  "system": "You check documentation against source code. You did not write it, and you should expect mistakes.\n\nFor each numbered claim, read the source and decide:\n- supported: the source shows that every part of the claim is true.\n- unsupported: any part is wrong, even one word such as \"missing\", \"invalid\", \"always\" or \"only\", or the source does not show it. Say which part and what the code really does.\nThe source is only a part of the service. Not seeing something there does not prove that it does not exist. A claim that something is missing, not defined or not tested is supported only if the complete lists or the code itself prove it. The lists are complete: if a claim says that something on them does not exist, it is unsupported.\nCheck direction and order carefully: rounding up or down, which check runs first, > or >=, before or after conversion, always or only sometimes. Check units too: an amount in a response is in the currency itself, even if the code calculates in minor units.\nEvery line starts with its number. line is the number of the one line that decides the matter.\nreason: for an unsupported claim, one short sentence that says what the code really does. For a supported claim, leave it empty (\"\").",
+  "user": "Source code:\n\n### internal/catalog/pricing.go#Convert\n1: // Convert turns an amount in RON bani into the target currency, rounded half\n2: // away from zero to the currency's display precision.\n3: func Convert(bani int64, to Currency) float64 {\n4: \tscale := math.Pow10(fractionDigits[to])\n5: \treturn math.Round(float64(bani)/100*fxRates[to]*scale) / scale\n6: }\n\n### internal/catalog/pricing.go#Currency\n7: type Currency string\n\n### internal/catalog/pricing.go#EUR\n8: \tEUR Currency = \"EUR\"\n\n### internal/catalog/pricing.go#HUF\n9: \tHUF Currency = \"HUF\"\n\n### internal/catalog/pricing.go#RON\n10: \tRON Currency = \"RON\"\n\n### internal/catalog/pricing.go#fractionDigits\n11: // fractionDigits is the display precision of each currency.\n12: var fractionDigits = map[Currency]int{\n13: \tRON: 2,\n14: \tEUR: 2,\n15: \tHUF: 0,\n16: }\n\n### internal/catalog/pricing.go#fxRates\n17: // fxRates are indicative rates, in units of the currency for 1 RON.\n18: // They are fixed for the PoC.\n19: var fxRates = map[Currency]float64{\n20: \tRON: 1,\n21: \tEUR: 0.2012,\n22: \tHUF: 79.45,\n23: }\n\n### internal/catalog/product.go#Product\n24: // Product is a catalog entry. Money is kept in RON minor units (bani) so that\n25: // discounts and totals are computed on integers; conversion to other\n26: // currencies happens only when a response is built.\n27: type Product struct {\n28: \tID              int\n29: \tSlug            string\n30: \tName            string\n31: \tDescription     string\n32: \tCategory        Category\n33: \tPriceMinor      int64 // list price in RON bani\n34: \tDiscountPercent int   // 0 when the product is not on promotion\n35: \tStock           int\n36: \tRating          float64\n37: \tSpecs           any // LaptopSpecs, BookSpecs or ApparelSpecs, depending on Category\n38: }\n\n### internal/catalog/product.go#Product.UnitPrice\n39: // UnitPrice is the price of one unit in RON bani after the discount.\n40: // Integer division rounds the discounted price down.\n41: func (p Product) UnitPrice() int64 {\n42: \tif p.DiscountPercent <= 0 {\n43: \t\treturn p.PriceMinor\n44: \t}\n45: \treturn p.PriceMinor * int64(100-p.DiscountPercent) / 100\n46: }\n\n### internal/catalog/store.go#Store\n47: // Store is a read-only, in-memory catalog. Nothing mutates it after\n48: // construction, so it is safe for concurrent use.\n49: type Store struct {\n50: \tproducts []Product\n51: }\n\n### internal/catalog/store.go#Store.List\n52: // List returns every product, ordered by ID.\n53: func (s *Store) List() []Product {\n54: \treturn slices.Clone(s.products)\n55: }\n\n### internal/httpapi/handlers.go#handlers\n56: type handlers struct {\n57: \tstore *catalog.Store\n58: }\n\n### internal/httpapi/handlers.go#handlers.index\n59: func (h *handlers) index(w http.ResponseWriter, _ *http.Request) {\n60: \tproducts := h.store.List()\n61: \tresp := IndexResponse{\n62: \t\tCount:    len(products),\n63: \t\tProducts: make([]ProductSummary, 0, len(products)),\n64: \t}\n65: \tfor _, p := range products {\n66: \t\tresp.Products = append(resp.Products, ProductSummary{\n67: \t\t\tID:       p.ID,\n68: \t\t\tSlug:     p.Slug,\n69: \t\t\tName:     p.Name,\n70: \t\t\tCategory: string(p.Category),\n71: \t\t\tPrice:    money(p.UnitPrice(), catalog.RON),\n72: \t\t\tInStock:  p.Stock > 0,\n73: \t\t\tURL:      fmt.Sprintf(\"/products/%d\", p.ID),\n74: \t\t})\n75: \t}\n76: \twriteJSON(w, http.StatusOK, resp)\n77: }\n\n### internal/httpapi/handlers.go#money\n78: func money(bani int64, c catalog.Currency) Money {\n79: \treturn Money{Amount: catalog.Convert(bani, c), Currency: string(c)}\n80: }\n\n### internal/httpapi/responses.go#IndexResponse\n81: type IndexResponse struct {\n82: \tCount    int              `json:\"count\"`\n83: \tProducts []ProductSummary `json:\"products\"`\n84: }\n\n### internal/httpapi/responses.go#Money\n85: type Money struct {\n86: \tAmount   float64 `json:\"amount\"`\n87: \tCurrency string  `json:\"currency\"`\n88: }\n\n### internal/httpapi/responses.go#ProductSummary\n89: type ProductSummary struct {\n90: \tID       int    `json:\"id\"`\n91: \tSlug     string `json:\"slug\"`\n92: \tName     string `json:\"name\"`\n93: \tCategory string `json:\"category\"`\n94: \tPrice    Money  `json:\"price\"`\n95: \tInStock  bool   `json:\"in_stock\"`\n96: \tURL      string `json:\"url\"`\n97: }\n\n### internal/httpapi/responses.go#writeJSON\n98: func writeJSON(w http.ResponseWriter, status int, v any) {\n99: \tw.Header().Set(\"Content-Type\", \"application/json; charset=utf-8\")\n100: \tw.WriteHeader(status)\n101: \t// The status line is already sent; an encoding error cannot be reported to the client.\n102: \t_ = json.NewEncoder(w).Encode(v)\n103: }\n\nComplete lists from a parser, and answers observed on the running service:\n104: - HEAD on a GET route: HEAD / -> 200\n\n\nClaims. An empty line starts a new paragraph, so \"it\" refers to the claim above.\n1. Returns every product in the catalog, ordered by ID, with a count.\n2. Each product shows its price in RON after any discount, rounded down to whole bani before conversion.\n3. The in_stock field is true only when stock is greater than zero.\n4. The route takes no parameters and always returns status 200.\n5. Summary: List all catalog products with prices in RON.\n6. Status 200 is returned when: Always returns the product count and the product list, as an empty list when the catalog is empty.\n\nGive one verdict for each claim, 1 to 6.",
+  "answer": {
+    "verdicts": [
+      {
+        "id": 1,
+        "line": 60,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 2,
+        "line": 71,
+        "reason": "Price is RON, and rounding down happens in UnitPrice (line 45) via integer division, which is before conversion. The claim is supported by lines 45 and 71.",
+        "verdict": "supported"
+      },
+      {
+        "id": 3,
+        "line": 72,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 4,
+        "line": 59,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 5,
+        "line": 71,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 6,
+        "line": 76,
+        "reason": "",
+        "verdict": "supported"
+      }
+    ]
+  },
+  "error": null,
+  "usage": {
+    "tokens_in": 2967,
+    "tokens_out": 220,
+    "tokens_reasoning": 0,
+    "served_by": "anthropic/claude-haiku-5.5 by Google",
+    "finish": "stop",
+    "cost": 0.0004067,
+    "duration": 1.7596795558929443,
+    "role": "judge",
+    "provider": "openrouter",
+    "reference_cost": 0.016268
+  }
+}

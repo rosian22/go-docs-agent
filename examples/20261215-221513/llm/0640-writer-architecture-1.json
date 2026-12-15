@@ -1,0 +1,129 @@
+{
+  "system": "You write documentation for a Go HTTP service, for an engineer who has never seen it. You get source code, each piece under its cite key.\n\nRules:\n- State only what the source and the observed answers show. If you are not sure, leave it out.\n- You see only a part of the code. Never write that the service lacks something only because you do not see it. The complete lists show what exists.\n- Every block lists the keys that prove it in cites. Cite the code that does the thing, not code nearby. Never write cite keys inside text.\n- Write specific facts: exact names, limits, defaults, order of steps, and how rounding works. No filler, no praise, no advice that the code does not support.\n- Never say what the tests check, cover or miss. The test cases are read from the test code and added automatically. How to run the tests is fine.\n- Use only numbers that appear in the cited source. Never calculate example values; real examples are added automatically.\n- Put code names, paths and commands in `backticks`, spelled exactly as in the source.\n- One idea per block, at most 3 sentences. Do not repeat what another block already says. Short, plain English sentences. No Markdown headings, tables or links inside text.\n- heading starts a new sub-section above the block. Use \"\" to stay in the current one.",
+  "user": "Source code:\n\n### cmd/server/main.go#envOr\nfunc envOr(key, fallback string) string {\n\tif v := os.Getenv(key); v != \"\" {\n\t\treturn v\n\t}\n\treturn fallback\n}\n\n### cmd/server/main.go#main\nfunc main() {\n\tlogger := slog.New(slog.NewJSONHandler(os.Stdout, nil))\n\tif err := run(logger); err != nil {\n\t\tlogger.Error(\"server stopped\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n}\n\n### cmd/server/main.go#run\nfunc run(logger *slog.Logger) error {\n\taddr := \":\" + envOr(\"PORT\", \"8080\")\n\tstore := catalog.NewStore(catalog.SeedProducts())\n\n\tsrv := &http.Server{\n\t\tAddr:              addr,\n\t\tHandler:           httpapi.NewRouter(store, logger),\n\t\tReadHeaderTimeout: 5 * time.Second,\n\t\tReadTimeout:       10 * time.Second,\n\t\tWriteTimeout:      10 * time.Second,\n\t\tIdleTimeout:       60 * time.Second,\n\t}\n\n\tctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)\n\tdefer stop()\n\n\terrCh := make(chan error, 1)\n\tgo func() {\n\t\tlogger.Info(\"listening\", \"addr\", addr)\n\t\terrCh <- srv.ListenAndServe()\n\t}()\n\n\tselect {\n\tcase err := <-errCh:\n\t\treturn err\n\tcase <-ctx.Done():\n\t}\n\n\tlogger.Info(\"shutting down\")\n\tshutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)\n\tdefer cancel()\n\treturn srv.Shutdown(shutdownCtx)\n}\n\n### internal/catalog/pricing.go#Convert\n// Convert turns an amount in RON bani into the target currency, rounded half\n// away from zero to the currency's display precision.\nfunc Convert(bani int64, to Currency) float64 {\n\tscale := math.Pow10(fractionDigits[to])\n\treturn math.Round(float64(bani)/100*fxRates[to]*scale) / scale\n}\n\n### internal/catalog/pricing.go#Currency\ntype Currency string\n\n### internal/catalog/pricing.go#ParseCurrency\n// ParseCurrency accepts a currency code in any letter case.\nfunc ParseCurrency(s string) (Currency, error) {\n\tc := Currency(strings.ToUpper(strings.TrimSpace(s)))\n\tif _, ok := fxRates[c]; !ok {\n\t\treturn \"\", fmt.Errorf(\"unsupported currency %q\", s)\n\t}\n\treturn c, nil\n}\n\n### internal/catalog/product.go#ApparelSpecs\ntype ApparelSpecs struct {\n\tSizes    []string `json:\"sizes\"`\n\tColor    string   `json:\"color\"`\n\tMaterial string   `json:\"material\"`\n}\n\n### internal/catalog/product.go#BookSpecs\ntype BookSpecs struct {\n\tAuthor   string `json:\"author\"`\n\tPages    int    `json:\"pages\"`\n\tISBN     string `json:\"isbn\"`\n\tLanguage string `json:\"language\"`\n\tFormat   string `json:\"format\"` // paperback, hardcover or ebook\n}\n\n### internal/catalog/product.go#Category\n// Category decides which specs type a product carries.\ntype Category string\n\n### internal/catalog/product.go#LaptopSpecs\ntype LaptopSpecs struct {\n\tBrand          string  `json:\"brand\"`\n\tCPU            string  `json:\"cpu\"`\n\tRAMGB          int     `json:\"ram_gb\"`\n\tStorageGB      int     `json:\"storage_gb\"`\n\tScreenInches   float64 `json:\"screen_inches\"`\n\tWarrantyMonths int     `json:\"warranty_months\"`\n}\n\n### internal/catalog/product.go#Product\n// Product is a catalog entry. Money is kept in RON minor units (bani) so that\n// discounts and totals are computed on integers; conversion to other\n// currencies happens only when a response is built.\ntype Product struct {\n\tID              int\n\tSlug            string\n\tName            string\n\tDescription     string\n\tCategory        Category\n\tPriceMinor      int64 // list price in RON bani\n\tDiscountPercent int   // 0 when the product is not on promotion\n\tStock           int\n\tRating          float64\n\tSpecs           any // LaptopSpecs, BookSpecs or ApparelSpecs, depending on Category\n}\n\n### internal/catalog/product.go#Product.UnitPrice\n// UnitPrice is the price of one unit in RON bani after the discount.\n// Integer division rounds the discounted price down.\nfunc (p Product) UnitPrice() int64 {\n\tif p.DiscountPercent <= 0 {\n\t\treturn p.PriceMinor\n\t}\n\treturn p.PriceMinor * int64(100-p.DiscountPercent) / 100\n}\n\n### internal/catalog/store.go#NewStore\nfunc NewStore(products []Product) *Store {\n\tsorted := slices.Clone(products)\n\tslices.SortFunc(sorted, func(a, b Product) int { return cmp.Compare(a.ID, b.ID) })\n\treturn &Store{products: sorted}\n}\n\n### internal/catalog/store.go#SeedProducts\n// SeedProducts is the fixed catalog the PoC serves.\nfunc SeedProducts() []Product {\n\treturn []Product{\n\t\t{\n\t\t\tID:          1,\n\t\t\tSlug:        \"nimbus-14-laptop\",\n\t\t\tName:        \"Nimbus 14 Laptop\",\n\t\t\tDescription: \"14-inch ultralight laptop for everyday work.\",\n\t\t\tCategory:    CategoryElectronics,\n\t\t\tPriceMinor:  349999,\n\t\t\tStock:       12,\n\t\t\tRating:      4.6,\n\t\t\tSpecs: LaptopSpecs{\n\t\t\t\tBrand:          \"Nimbus\",\n\t\t\t\tCPU:            \"8-core 3.2 GHz\",\n\t\t\t\tRAMGB:          16,\n\t\t\t\tStorageGB:      512,\n\t\t\t\tScreenInches:   14,\n\t\t\t\tWarrantyMonths: 24,\n\t\t\t},\n\t\t},\n\t\t{\n\t\t\tID:              2,\n\t\t\tSlug:            \"the-pragmatic-gopher\",\n\t\t\tName:            \"The Pragmatic Gopher\",\n\t\t\tDescription:     \"A practical guide to writing maintainable Go services.\",\n\t\t\tCategory:        CategoryBooks,\n\t\t\tPriceMinor:      8990,\n\t\t\tDiscountPercent: 20,\n\t\t\tStock:           3,\n\t\t\tRating:          4.8,\n\t\t\tSpecs: BookSpecs{\n\t\t\t\tAuthor:   \"Jane Gopher\",\n\t\t\t\tPages:    312,\n\t\t\t\tISBN:     \"978-0-00-000000-2\",\n\t\t\t\tLanguage: \"en\",\n\t\t\t\tFormat:   \"paperback\",\n\t\t\t},\n\t\t},\n\t\t{\n\t\t\tID:          3,\n\t\t\tSlug:        \"basic-cotton-tee\",\n\t\t\tName:        \"Basic Cotton Tee\",\n\t\t\tDescription: \"Regular-fit crew neck t-shirt.\",\n\t\t\tCategory:    CategoryFashion,\n\t\t\tPriceMinor:  5900,\n\t\t\tStock:       0,\n\t\t\tRating:      4.1,\n\t\t\tSpecs: ApparelSpecs{\n\t\t\t\tSizes:    []string{\"S\", \"M\", \"L\", \"XL\"},\n\t\t\t\tColor:    \"navy\",\n\t\t\t\tMaterial: \"100% cotton\",\n\t\t\t},\n\t\t},\n\t}\n}\n\n### internal/catalog/store.go#Store\n// Store is a read-only, in-memory catalog. Nothing mutates it after\n// construction, so it is safe for concurrent use.\ntype Store struct {\n\tproducts []Product\n}\n\n### internal/catalog/store.go#Store.Get\nfunc (s *Store) Get(id int) (Product, error) {\n\tfor _, p := range s.products {\n\t\tif p.ID == id {\n\t\t\treturn p, nil\n\t\t}\n\t}\n\treturn Product{}, ErrNotFound\n}\n\n### internal/catalog/store.go#Store.List\n// List returns every product, ordered by ID.\nfunc (s *Store) List() []Product {\n\treturn slices.Clone(s.products)\n}\n\n### internal/httpapi/handlers.go#handlers\ntype handlers struct {\n\tstore *catalog.Store\n}\n\n### internal/httpapi/handlers.go#handlers.healthz\nfunc (h *handlers) healthz(w http.ResponseWriter, _ *http.Request) {\n\twriteJSON(w, http.StatusOK, HealthResponse{Status: \"ok\"})\n}\n\n### internal/httpapi/handlers.go#handlers.index\nfunc (h *handlers) index(w http.ResponseWriter, _ *http.Request) {\n\tproducts := h.store.List()\n\tresp := IndexResponse{\n\t\tCount:    len(products),\n\t\tProducts: make([]ProductSummary, 0, len(products)),\n\t}\n\tfor _, p := range products {\n\t\tresp.Products = append(resp.Products, ProductSummary{\n\t\t\tID:       p.ID,\n\t\t\tSlug:     p.Slug,\n\t\t\tName:     p.Name,\n\t\t\tCategory: string(p.Category),\n\t\t\tPrice:    money(p.UnitPrice(), catalog.RON),\n\t\t\tInStock:  p.Stock > 0,\n\t\t\tURL:      fmt.Sprintf(\"/products/%d\", p.ID),\n\t\t})\n\t}\n\twriteJSON(w, http.StatusOK, resp)\n}\n\n### internal/httpapi/handlers.go#handlers.product\nfunc (h *handlers) product(w http.ResponseWriter, r *http.Request) {\n\tid, err := strconv.Atoi(r.PathValue(\"id\"))\n\tif err != nil || id < 1 {\n\t\twriteError(w, http.StatusBadRequest, \"invalid_id\", \"id must be a positive integer\")\n\t\treturn\n\t}\n\n\tquery := r.URL.Query()\n\n\tcurrency := catalog.RON\n\tif raw := query.Get(\"currency\"); raw != \"\" {\n\t\tif currency, err = catalog.ParseCurrency(raw); err != nil {\n\t\t\twriteError(w, http.StatusBadRequest, \"invalid_currency\", \"currency must be one of RON, EUR, HUF\")\n\t\t\treturn\n\t\t}\n\t}\n\n\tqty := defaultQty\n\tif raw := query.Get(\"qty\"); raw != \"\" {\n\t\tif qty, err = strconv.Atoi(raw); err != nil || qty < 1 || qty > maxQty {\n\t\t\twriteError(w, http.StatusBadRequest, \"invalid_qty\", fmt.Sprintf(\"qty must be an integer between 1 and %d\", maxQty))\n\t\t\treturn\n\t\t}\n\t}\n\n\tp, err := h.store.Get(id)\n\tif errors.Is(err, catalog.ErrNotFound) {\n\t\twriteError(w, http.StatusNotFound, \"product_not_found\", fmt.Sprintf(\"product %d does not exist\", id))\n\t\treturn\n\t}\n\tif err != nil {\n\t\twriteError(w, http.StatusInternalServerError, \"internal\", \"internal server error\")\n\t\treturn\n\t}\n\n\tunit := p.UnitPrice()\n\tresp := ProductResponse{\n\t\tID:          p.ID,\n\t\tSlug:        p.Slug,\n\t\tName:        p.Name,\n\t\tDescription: p.Description,\n\t\tCategory:    string(p.Category),\n\t\tUnitPrice:   money(unit, currency),\n\t\tQuantity:    qty,\n\t\tTotal:       money(unit*int64(qty), currency),\n\t\tStock:       p.Stock,\n\t\tAvailable:   p.Stock >= qty,\n\t\tRating:      p.Rating,\n\t\tSpecs:       p.Specs,\n\t}\n\tif p.DiscountPercent > 0 {\n\t\tlist := money(p.PriceMinor, currency)\n\t\tresp.ListPrice = &list\n\t\tresp.DiscountPercent = p.DiscountPercent\n\t}\n\twriteJSON(w, http.StatusOK, resp)\n}\n\n### internal/httpapi/handlers.go#money\nfunc money(bani int64, c catalog.Currency) Money {\n\treturn Money{Amount: catalog.Convert(bani, c), Currency: string(c)}\n}\n\n### internal/httpapi/middleware.go#logRequests\n// logRequests writes one access-log line per request.\n// Data minimisation (GDPR): only method, path, status and duration are logged;\n// query strings and client IPs are left out on purpose.\nfunc logRequests(logger *slog.Logger, next http.Handler) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tstart := time.Now()\n\t\trec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}\n\t\tnext.ServeHTTP(rec, r)\n\t\tlogger.Info(\"request\",\n\t\t\t\"method\", r.Method,\n\t\t\t\"path\", r.URL.Path,\n\t\t\t\"status\", rec.status,\n\t\t\t\"duration_ms\", time.Since(start).Milliseconds(),\n\t\t)\n\t})\n}\n\n### internal/httpapi/middleware.go#recoverPanics\nfunc recoverPanics(logger *slog.Logger, next http.Handler) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tdefer func() {\n\t\t\tv := recover()\n\t\t\tif v == nil {\n\t\t\t\treturn\n\t\t\t}\n\t\t\tif v == http.ErrAbortHandler {\n\t\t\t\tpanic(v)\n\t\t\t}\n\t\t\tlogger.Error(\"panic\", \"path\", r.URL.Path, \"panic\", v, \"stack\", string(debug.Stack()))\n\t\t\twriteError(w, http.StatusInternalServerError, \"internal\", \"internal server error\")\n\t\t}()\n\t\tnext.ServeHTTP(w, r)\n\t})\n}\n\n### internal/httpapi/middleware.go#statusRecorder\ntype statusRecorder struct {\n\thttp.ResponseWriter\n\tstatus int\n}\n\n### internal/httpapi/middleware.go#statusRecorder.Unwrap\nfunc (r *statusRecorder) Unwrap() http.ResponseWriter {\n\treturn r.ResponseWriter\n}\n\n### internal/httpapi/middleware.go#statusRecorder.WriteHeader\nfunc (r *statusRecorder) WriteHeader(code int) {\n\tr.status = code\n\tr.ResponseWriter.WriteHeader(code)\n}\n\n### internal/httpapi/responses.go#ErrorBody\ntype ErrorBody struct {\n\tCode    string `json:\"code\"`\n\tMessage string `json:\"message\"`\n}\n\n### internal/httpapi/responses.go#ErrorResponse\ntype ErrorResponse struct {\n\tError ErrorBody `json:\"error\"`\n}\n\n### internal/httpapi/responses.go#HealthResponse\ntype HealthResponse struct {\n\tStatus string `json:\"status\"`\n}\n\n### internal/httpapi/responses.go#IndexResponse\ntype IndexResponse struct {\n\tCount    int              `json:\"count\"`\n\tProducts []ProductSummary `json:\"products\"`\n}\n\n### internal/httpapi/responses.go#Money\ntype Money struct {\n\tAmount   float64 `json:\"amount\"`\n\tCurrency string  `json:\"currency\"`\n}\n\n### internal/httpapi/responses.go#ProductResponse\ntype ProductResponse struct {\n\tID              int     `json:\"id\"`\n\tSlug            string  `json:\"slug\"`\n\tName            string  `json:\"name\"`\n\tDescription     string  `json:\"description\"`\n\tCategory        string  `json:\"category\"`\n\tUnitPrice       Money   `json:\"unit_price\"`\n\tListPrice       *Money  `json:\"list_price,omitempty\"`\n\tDiscountPercent int     `json:\"discount_percent,omitempty\"`\n\tQuantity        int     `json:\"quantity\"`\n\tTotal           Money   `json:\"total\"`\n\tStock           int     `json:\"stock\"`\n\tAvailable       bool    `json:\"available\"`\n\tRating          float64 `json:\"rating\"`\n\tSpecs           any     `json:\"specs\"`\n}\n\n### internal/httpapi/responses.go#ProductSummary\ntype ProductSummary struct {\n\tID       int    `json:\"id\"`\n\tSlug     string `json:\"slug\"`\n\tName     string `json:\"name\"`\n\tCategory string `json:\"category\"`\n\tPrice    Money  `json:\"price\"`\n\tInStock  bool   `json:\"in_stock\"`\n\tURL      string `json:\"url\"`\n}\n\n### internal/httpapi/responses.go#writeError\nfunc writeError(w http.ResponseWriter, status int, code, message string) {\n\twriteJSON(w, status, ErrorResponse{Error: ErrorBody{Code: code, Message: message}})\n}\n\n### internal/httpapi/responses.go#writeJSON\nfunc writeJSON(w http.ResponseWriter, status int, v any) {\n\tw.Header().Set(\"Content-Type\", \"application/json; charset=utf-8\")\n\tw.WriteHeader(status)\n\t// The status line is already sent; an encoding error cannot be reported to the client.\n\t_ = json.NewEncoder(w).Encode(v)\n}\n\n### internal/httpapi/router.go#NewRouter\n// NewRouter returns the HTTP handler of the catalog service.\nfunc NewRouter(store *catalog.Store, logger *slog.Logger) http.Handler {\n\th := &handlers{store: store}\n\n\tmux := http.NewServeMux()\n\tmux.HandleFunc(\"GET /{$}\", h.index)\n\tmux.HandleFunc(\"GET /products/{id}\", h.product)\n\tmux.HandleFunc(\"GET /healthz\", h.healthz)\n\n\treturn logRequests(logger, recoverPanics(logger, mux))\n}\n\n### internal/catalog/product.go#CategoryBooks\n\tCategoryBooks       Category = \"books\"\n\n### internal/catalog/product.go#CategoryElectronics\n\tCategoryElectronics Category = \"electronics\"\n\n### internal/catalog/product.go#CategoryFashion\n\tCategoryFashion     Category = \"fashion\"\n\nComplete lists from a parser, and answers observed on the running service. Use them to get the behaviour right, and cite the code that causes it (the routing code when no handler matches):\n- complete list of routes: GET /, GET /healthz, GET /products/{id}\n- complete list of environment variables: PORT\n- complete list of error codes: internal, invalid_currency, invalid_id, invalid_qty, product_not_found\n- complete list of calls to other systems and third-party libraries: none\n- order of every request: logRequests, then recoverPanics, then the router, then the handler\n- HEAD on a GET route: HEAD / -> 200\n- HEAD on a GET route: HEAD /healthz -> 200\n- HEAD on a GET route: HEAD /products/1 -> 200\n- no handler matches: GET /no-such-path -> 404 text/plain; charset=utf-8: \"404 page not found\"\n- no handler matches: POST /products/1 -> 405 text/plain; charset=utf-8: \"Method Not Allowed\"\n\nWrite the section \"Architecture and request flow\".\nWhat each package is responsible for and how they depend on each other. Then follow one request from the server through the middleware, router, handler and store to the JSON response. Then start-up and shutdown. For each call to another system: what it is for, when it happens, and what the service does when it fails or is slow. 8 to 14 blocks.\n\nIt must mention each of these, spelled like this: cmd/server, internal/catalog, internal/httpapi",
+  "answer": {
+    "blocks": [
+      {
+        "heading": "Architecture and request flow",
+        "style": "paragraph",
+        "text": "The service has two internal packages and one entry point. The entry point is in cmd/server, which builds the catalog and HTTP server and runs them. The internal/catalog package holds product data, money handling and currency rules. The internal/httpapi package holds the routes, middleware, handlers and JSON response types.",
+        "cites": [
+          "cmd/server/main.go#run",
+          "internal/catalog/store.go#Store",
+          "internal/httpapi/router.go#NewRouter"
+        ]
+      },
+      {
+        "heading": "Architecture and request flow",
+        "style": "bullet",
+        "text": "cmd/server imports internal/catalog and internal/httpapi. internal/httpapi imports internal/catalog and uses its Store, Currency and Convert functions. internal/catalog does not depend on internal/httpapi.",
+        "cites": [
+          "cmd/server/main.go#run",
+          "internal/httpapi/handlers.go#handlers",
+          "internal/catalog/pricing.go#Convert"
+        ]
+      },
+      {
+        "heading": "Architecture and request flow",
+        "style": "bullet",
+        "text": "internal/catalog is a read-only, in-memory store. It is built once from the fixed list returned by SeedProducts and is not changed after construction.",
+        "cites": [
+          "internal/catalog/store.go#Store",
+          "internal/catalog/store.go#NewStore",
+          "internal/catalog/store.go#SeedProducts"
+        ]
+      },
+      {
+        "heading": "Architecture and request flow",
+        "style": "bullet",
+        "text": "Each request passes through logRequests, then recoverPanics, then the router, then the handler. logRequests writes one access-log line with method, path, status and duration in milliseconds. It does not log query strings or client IPs.",
+        "cites": [
+          "internal/httpapi/router.go#NewRouter",
+          "internal/httpapi/middleware.go#logRequests"
+        ]
+      },
+      {
+        "heading": "Architecture and request flow",
+        "style": "paragraph",
+        "text": "A request to GET /products/{id} is first wrapped by logRequests, which records the start time and wraps the response writer to capture the status code. recoverPanics then defers a recover so that a panic becomes a 500 response instead of a crash. The router matches the path and calls the product handler.",
+        "cites": [
+          "internal/httpapi/middleware.go#logRequests",
+          "internal/httpapi/middleware.go#recoverPanics",
+          "internal/httpapi/router.go#NewRouter",
+          "internal/httpapi/handlers.go#handlers.product"
+        ]
+      },
+      {
+        "heading": "Architecture and request flow",
+        "style": "paragraph",
+        "text": "The product handler parses the id path value, then the optional currency and qty query parameters. It calls Store.Get to find the product and computes the unit price after discount. It then builds a ProductResponse and writes it as JSON with status 200.",
+        "cites": [
+          "internal/httpapi/handlers.go#handlers.product",
+          "internal/catalog/store.go#Store.Get",
+          "internal/catalog/product.go#Product.UnitPrice",
+          "internal/httpapi/responses.go#writeJSON"
+        ]
+      },
+      {
+        "heading": "Architecture and request flow",
+        "style": "paragraph",
+        "text": "Money values are converted only when the response is built. The handler calls money, which calls Convert with the RON bani amount and the requested currency. Convert rounds half away from zero to the display precision of that currency.",
+        "cites": [
+          "internal/httpapi/handlers.go#money",
+          "internal/catalog/pricing.go#Convert",
+          "internal/catalog/pricing.go#ParseCurrency"
+        ]
+      },
+      {
+        "heading": "Architecture and request flow",
+        "style": "paragraph",
+        "text": "Errors use one JSON shape. writeError sends a status code and an ErrorResponse with a code and a message. The handler uses the codes invalid_id, invalid_currency, invalid_qty, product_not_found and internal.",
+        "cites": [
+          "internal/httpapi/responses.go#writeError",
+          "internal/httpapi/responses.go#ErrorResponse",
+          "internal/httpapi/handlers.go#handlers.product"
+        ]
+      },
+      {
+        "heading": "Start-up and shutdown",
+        "style": "paragraph",
+        "text": "main creates a JSON logger on stdout and calls run. run reads the port from the PORT environment variable, defaulting to 8080, and builds the store from SeedProducts. It starts an http.Server with read, write and idle timeouts in a goroutine. If the server fails to start, run returns the error and main logs it and exits with status 1.",
+        "cites": [
+          "cmd/server/main.go#main",
+          "cmd/server/main.go#run",
+          "cmd/server/main.go#envOr"
+        ]
+      },
+      {
+        "heading": "Start-up and shutdown",
+        "style": "paragraph",
+        "text": "run waits for either a listen error or an interrupt or SIGTERM signal. On a signal it logs shutting down and calls Shutdown with a 10 second timeout. Requests still in progress can finish within that time.",
+        "cites": [
+          "cmd/server/main.go#run"
+        ]
+      },
+      {
+        "heading": "Calls to other systems",
+        "style": "paragraph",
+        "text": "The service makes no calls to other systems or third-party libraries. All data comes from the in-memory seed list, and the only external input is the HTTP request itself.",
+        "cites": [
+          "internal/catalog/store.go#SeedProducts",
+          "cmd/server/main.go#run"
+        ]
+      }
+    ]
+  },
+  "error": null,
+  "usage": {
+    "tokens_in": 8084,
+    "tokens_out": 1694,
+    "tokens_reasoning": 0,
+    "served_by": "anthropic/claude-haiku-5.5 by Google",
+    "finish": "stop",
+    "cost": 0.0016554,
+    "duration": 7.245046138763428,
+    "role": "writer",
+    "provider": "openrouter",
+    "reference_cost": 0.066216
+  }
+}

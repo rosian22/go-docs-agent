@@ -1,0 +1,117 @@
+{
+  "system": "You check documentation against source code. You did not write it, and you should expect mistakes.\n\nFor each numbered claim, read the source and decide:\n- supported: the source shows that every part of the claim is true.\n- unsupported: any part is wrong, even one word such as \"missing\", \"invalid\", \"always\" or \"only\", or the source does not show it. Say which part and what the code really does.\nThe source is only a part of the service. Not seeing something there does not prove that it does not exist. A claim that something is missing, not defined or not tested is supported only if the complete lists or the code itself prove it. The lists are complete: if a claim says that something on them does not exist, it is unsupported.\nCheck direction and order carefully: rounding up or down, which check runs first, > or >=, before or after conversion, always or only sometimes. Check units too: an amount in a response is in the currency itself, even if the code calculates in minor units.\nEvery line starts with its number. line is the number of the one line that decides the matter.\nreason: for an unsupported claim, one short sentence that says what the code really does. For a supported claim, leave it empty (\"\").",
+  "user": "Source code:\n\n### cmd/server/main.go#envOr\n1: func envOr(key, fallback string) string {\n2: \tif v := os.Getenv(key); v != \"\" {\n3: \t\treturn v\n4: \t}\n5: \treturn fallback\n6: }\n\n### cmd/server/main.go#main\n7: func main() {\n8: \tlogger := slog.New(slog.NewJSONHandler(os.Stdout, nil))\n9: \tif err := run(logger); err != nil {\n10: \t\tlogger.Error(\"server stopped\", \"err\", err)\n11: \t\tos.Exit(1)\n12: \t}\n13: }\n\n### cmd/server/main.go#run\n14: func run(logger *slog.Logger) error {\n15: \taddr := \":\" + envOr(\"PORT\", \"8080\")\n16: \tstore := catalog.NewStore(catalog.SeedProducts())\n\n17: \tsrv := &http.Server{\n18: \t\tAddr:              addr,\n19: \t\tHandler:           httpapi.NewRouter(store, logger),\n20: \t\tReadHeaderTimeout: 5 * time.Second,\n21: \t\tReadTimeout:       10 * time.Second,\n22: \t\tWriteTimeout:      10 * time.Second,\n23: \t\tIdleTimeout:       60 * time.Second,\n24: \t}\n\n25: \tctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)\n26: \tdefer stop()\n\n27: \terrCh := make(chan error, 1)\n28: \tgo func() {\n29: \t\tlogger.Info(\"listening\", \"addr\", addr)\n30: \t\terrCh <- srv.ListenAndServe()\n31: \t}()\n\n32: \tselect {\n33: \tcase err := <-errCh:\n34: \t\treturn err\n35: \tcase <-ctx.Done():\n36: \t}\n\n37: \tlogger.Info(\"shutting down\")\n38: \tshutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)\n39: \tdefer cancel()\n40: \treturn srv.Shutdown(shutdownCtx)\n41: }\n\n### internal/catalog/store.go#NewStore\n42: func NewStore(products []Product) *Store {\n43: \tsorted := slices.Clone(products)\n44: \tslices.SortFunc(sorted, func(a, b Product) int { return cmp.Compare(a.ID, b.ID) })\n45: \treturn &Store{products: sorted}\n46: }\n\n### internal/catalog/store.go#SeedProducts\n47: // SeedProducts is the fixed catalog the PoC serves.\n48: func SeedProducts() []Product {\n49: \treturn []Product{\n50: \t\t{\n51: \t\t\tID:          1,\n52: \t\t\tSlug:        \"nimbus-14-laptop\",\n53: \t\t\tName:        \"Nimbus 14 Laptop\",\n54: \t\t\tDescription: \"14-inch ultralight laptop for everyday work.\",\n55: \t\t\tCategory:    CategoryElectronics,\n56: \t\t\tPriceMinor:  349999,\n57: \t\t\tStock:       12,\n58: \t\t\tRating:      4.6,\n59: \t\t\tSpecs: LaptopSpecs{\n60: \t\t\t\tBrand:          \"Nimbus\",\n61: \t\t\t\tCPU:            \"8-core 3.2 GHz\",\n62: \t\t\t\tRAMGB:          16,\n63: \t\t\t\tStorageGB:      512,\n64: \t\t\t\tScreenInches:   14,\n65: \t\t\t\tWarrantyMonths: 24,\n66: \t\t\t},\n67: \t\t},\n68: \t\t{\n69: \t\t\tID:              2,\n70: \t\t\tSlug:            \"the-pragmatic-gopher\",\n71: \t\t\tName:            \"The Pragmatic Gopher\",\n72: \t\t\tDescription:     \"A practical guide to writing maintainable Go services.\",\n73: \t\t\tCategory:        CategoryBooks,\n74: \t\t\tPriceMinor:      8990,\n75: \t\t\tDiscountPercent: 20,\n76: \t\t\tStock:           3,\n77: \t\t\tRating:          4.8,\n78: \t\t\tSpecs: BookSpecs{\n79: \t\t\t\tAuthor:   \"Jane Gopher\",\n80: \t\t\t\tPages:    312,\n81: \t\t\t\tISBN:     \"978-0-00-000000-2\",\n82: \t\t\t\tLanguage: \"en\",\n83: \t\t\t\tFormat:   \"paperback\",\n84: \t\t\t},\n85: \t\t},\n86: \t\t{\n87: \t\t\tID:          3,\n88: \t\t\tSlug:        \"basic-cotton-tee\",\n89: \t\t\tName:        \"Basic Cotton Tee\",\n90: \t\t\tDescription: \"Regular-fit crew neck t-shirt.\",\n91: \t\t\tCategory:    CategoryFashion,\n92: \t\t\tPriceMinor:  5900,\n93: \t\t\tStock:       0,\n94: \t\t\tRating:      4.1,\n95: \t\t\tSpecs: ApparelSpecs{\n96: \t\t\t\tSizes:    []string{\"S\", \"M\", \"L\", \"XL\"},\n97: \t\t\t\tColor:    \"navy\",\n98: \t\t\t\tMaterial: \"100% cotton\",\n99: \t\t\t},\n100: \t\t},\n101: \t}\n102: }\n\n### internal/httpapi/middleware.go#logRequests\n103: // logRequests writes one access-log line per request.\n104: // Data minimisation (GDPR): only method, path, status and duration are logged;\n105: // query strings and client IPs are left out on purpose.\n106: func logRequests(logger *slog.Logger, next http.Handler) http.Handler {\n107: \treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n108: \t\tstart := time.Now()\n109: \t\trec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}\n110: \t\tnext.ServeHTTP(rec, r)\n111: \t\tlogger.Info(\"request\",\n112: \t\t\t\"method\", r.Method,\n113: \t\t\t\"path\", r.URL.Path,\n114: \t\t\t\"status\", rec.status,\n115: \t\t\t\"duration_ms\", time.Since(start).Milliseconds(),\n116: \t\t)\n117: \t})\n118: }\n\n### internal/httpapi/middleware.go#recoverPanics\n119: func recoverPanics(logger *slog.Logger, next http.Handler) http.Handler {\n120: \treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n121: \t\tdefer func() {\n122: \t\t\tv := recover()\n123: \t\t\tif v == nil {\n124: \t\t\t\treturn\n125: \t\t\t}\n126: \t\t\tif v == http.ErrAbortHandler {\n127: \t\t\t\tpanic(v)\n128: \t\t\t}\n129: \t\t\tlogger.Error(\"panic\", \"path\", r.URL.Path, \"panic\", v, \"stack\", string(debug.Stack()))\n130: \t\t\twriteError(w, http.StatusInternalServerError, \"internal\", \"internal server error\")\n131: \t\t}()\n132: \t\tnext.ServeHTTP(w, r)\n133: \t})\n134: }\n\n### internal/httpapi/middleware.go#statusRecorder.Unwrap\n135: func (r *statusRecorder) Unwrap() http.ResponseWriter {\n136: \treturn r.ResponseWriter\n137: }\n\n### internal/httpapi/middleware.go#statusRecorder.WriteHeader\n138: func (r *statusRecorder) WriteHeader(code int) {\n139: \tr.status = code\n140: \tr.ResponseWriter.WriteHeader(code)\n141: }\n\n### internal/httpapi/router.go#NewRouter\n142: // NewRouter returns the HTTP handler of the catalog service.\n143: func NewRouter(store *catalog.Store, logger *slog.Logger) http.Handler {\n144: \th := &handlers{store: store}\n\n145: \tmux := http.NewServeMux()\n146: \tmux.HandleFunc(\"GET /{$}\", h.index)\n147: \tmux.HandleFunc(\"GET /products/{id}\", h.product)\n148: \tmux.HandleFunc(\"GET /healthz\", h.healthz)\n\n149: \treturn logRequests(logger, recoverPanics(logger, mux))\n150: }\n\n### internal/httpapi/handlers.go#handlers.index\n151: func (h *handlers) index(w http.ResponseWriter, _ *http.Request) {\n152: \tproducts := h.store.List()\n153: \tresp := IndexResponse{\n154: \t\tCount:    len(products),\n155: \t\tProducts: make([]ProductSummary, 0, len(products)),\n156: \t}\n157: \tfor _, p := range products {\n158: \t\tresp.Products = append(resp.Products, ProductSummary{\n159: \t\t\tID:       p.ID,\n160: \t\t\tSlug:     p.Slug,\n161: \t\t\tName:     p.Name,\n162: \t\t\tCategory: string(p.Category),\n163: \t\t\tPrice:    money(p.UnitPrice(), catalog.RON),\n164: \t\t\tInStock:  p.Stock > 0,\n165: \t\t\tURL:      fmt.Sprintf(\"/products/%d\", p.ID),\n166: \t\t})\n167: \t}\n168: \twriteJSON(w, http.StatusOK, resp)\n169: }\n\n### internal/httpapi/handlers.go#handlers.healthz\n170: func (h *handlers) healthz(w http.ResponseWriter, _ *http.Request) {\n171: \twriteJSON(w, http.StatusOK, HealthResponse{Status: \"ok\"})\n172: }\n\n### internal/httpapi/handlers.go#handlers.product\n173: func (h *handlers) product(w http.ResponseWriter, r *http.Request) {\n174: \tid, err := strconv.Atoi(r.PathValue(\"id\"))\n175: \tif err != nil || id < 1 {\n176: \t\twriteError(w, http.StatusBadRequest, \"invalid_id\", \"id must be a positive integer\")\n177: \t\treturn\n178: \t}\n\n179: \tquery := r.URL.Query()\n\n180: \tcurrency := catalog.RON\n181: \tif raw := query.Get(\"currency\"); raw != \"\" {\n182: \t\tif currency, err = catalog.ParseCurrency(raw); err != nil {\n183: \t\t\twriteError(w, http.StatusBadRequest, \"invalid_currency\", \"currency must be one of RON, EUR, HUF\")\n184: \t\t\treturn\n185: \t\t}\n186: \t}\n\n187: \tqty := defaultQty\n188: \tif raw := query.Get(\"qty\"); raw != \"\" {\n189: \t\tif qty, err = strconv.Atoi(raw); err != nil || qty < 1 || qty > maxQty {\n190: \t\t\twriteError(w, http.StatusBadRequest, \"invalid_qty\", fmt.Sprintf(\"qty must be an integer between 1 and %d\", maxQty))\n191: \t\t\treturn\n192: \t\t}\n193: \t}\n\n194: \tp, err := h.store.Get(id)\n195: \tif errors.Is(err, catalog.ErrNotFound) {\n196: \t\twriteError(w, http.StatusNotFound, \"product_not_found\", fmt.Sprintf(\"product %d does not exist\", id))\n197: \t\treturn\n198: \t}\n199: \tif err != nil {\n200: \t\twriteError(w, http.StatusInternalServerError, \"internal\", \"internal server error\")\n201: \t\treturn\n202: \t}\n\n203: \tunit := p.UnitPrice()\n204: \tresp := ProductResponse{\n205: \t\tID:          p.ID,\n206: \t\tSlug:        p.Slug,\n207: \t\tName:        p.Name,\n208: \t\tDescription: p.Description,\n209: \t\tCategory:    string(p.Category),\n210: \t\tUnitPrice:   money(unit, currency),\n211: \t\tQuantity:    qty,\n212: \t\tTotal:       money(unit*int64(qty), currency),\n213: \t\tStock:       p.Stock,\n214: \t\tAvailable:   p.Stock >= qty,\n215: \t\tRating:      p.Rating,\n216: \t\tSpecs:       p.Specs,\n217: \t}\n218: \tif p.DiscountPercent > 0 {\n219: \t\tlist := money(p.PriceMinor, currency)\n220: \t\tresp.ListPrice = &list\n221: \t\tresp.DiscountPercent = p.DiscountPercent\n222: \t}\n223: \twriteJSON(w, http.StatusOK, resp)\n224: }\n\n### internal/catalog/pricing.go#Currency\n225: type Currency string\n\n### internal/catalog/product.go#ApparelSpecs\n226: type ApparelSpecs struct {\n227: \tSizes    []string `json:\"sizes\"`\n228: \tColor    string   `json:\"color\"`\n229: \tMaterial string   `json:\"material\"`\n230: }\n\n### internal/catalog/product.go#BookSpecs\n231: type BookSpecs struct {\n232: \tAuthor   string `json:\"author\"`\n233: \tPages    int    `json:\"pages\"`\n234: \tISBN     string `json:\"isbn\"`\n235: \tLanguage string `json:\"language\"`\n236: \tFormat   string `json:\"format\"` // paperback, hardcover or ebook\n237: }\n\n### internal/catalog/product.go#LaptopSpecs\n238: type LaptopSpecs struct {\n239: \tBrand          string  `json:\"brand\"`\n240: \tCPU            string  `json:\"cpu\"`\n241: \tRAMGB          int     `json:\"ram_gb\"`\n242: \tStorageGB      int     `json:\"storage_gb\"`\n243: \tScreenInches   float64 `json:\"screen_inches\"`\n244: \tWarrantyMonths int     `json:\"warranty_months\"`\n245: }\n\n### internal/catalog/product.go#Product\n246: // Product is a catalog entry. Money is kept in RON minor units (bani) so that\n247: // discounts and totals are computed on integers; conversion to other\n248: // currencies happens only when a response is built.\n249: type Product struct {\n250: \tID              int\n251: \tSlug            string\n252: \tName            string\n253: \tDescription     string\n254: \tCategory        Category\n255: \tPriceMinor      int64 // list price in RON bani\n256: \tDiscountPercent int   // 0 when the product is not on promotion\n257: \tStock           int\n258: \tRating          float64\n259: \tSpecs           any // LaptopSpecs, BookSpecs or ApparelSpecs, depending on Category\n260: }\n\n### internal/catalog/store.go#Store\n261: // Store is a read-only, in-memory catalog. Nothing mutates it after\n262: // construction, so it is safe for concurrent use.\n263: type Store struct {\n264: \tproducts []Product\n265: }\n\n### internal/httpapi/handlers.go#handlers\n266: type handlers struct {\n267: \tstore *catalog.Store\n268: }\n\n### internal/httpapi/responses.go#ErrorBody\n269: type ErrorBody struct {\n270: \tCode    string `json:\"code\"`\n271: \tMessage string `json:\"message\"`\n272: }\n\n### internal/httpapi/responses.go#ErrorResponse\n273: type ErrorResponse struct {\n274: \tError ErrorBody `json:\"error\"`\n275: }\n\n### internal/httpapi/responses.go#HealthResponse\n276: type HealthResponse struct {\n277: \tStatus string `json:\"status\"`\n278: }\n\n### internal/httpapi/responses.go#IndexResponse\n279: type IndexResponse struct {\n280: \tCount    int              `json:\"count\"`\n281: \tProducts []ProductSummary `json:\"products\"`\n282: }\n\n### internal/httpapi/responses.go#Money\n283: type Money struct {\n284: \tAmount   float64 `json:\"amount\"`\n285: \tCurrency string  `json:\"currency\"`\n286: }\n\n### internal/httpapi/responses.go#ProductResponse\n287: type ProductResponse struct {\n288: \tID              int     `json:\"id\"`\n289: \tSlug            string  `json:\"slug\"`\n290: \tName            string  `json:\"name\"`\n291: \tDescription     string  `json:\"description\"`\n292: \tCategory        string  `json:\"category\"`\n293: \tUnitPrice       Money   `json:\"unit_price\"`\n294: \tListPrice       *Money  `json:\"list_price,omitempty\"`\n295: \tDiscountPercent int     `json:\"discount_percent,omitempty\"`\n296: \tQuantity        int     `json:\"quantity\"`\n297: \tTotal           Money   `json:\"total\"`\n298: \tStock           int     `json:\"stock\"`\n299: \tAvailable       bool    `json:\"available\"`\n300: \tRating          float64 `json:\"rating\"`\n301: \tSpecs           any     `json:\"specs\"`\n302: }\n\n### internal/httpapi/responses.go#ProductSummary\n303: type ProductSummary struct {\n304: \tID       int    `json:\"id\"`\n305: \tSlug     string `json:\"slug\"`\n306: \tName     string `json:\"name\"`\n307: \tCategory string `json:\"category\"`\n308: \tPrice    Money  `json:\"price\"`\n309: \tInStock  bool   `json:\"in_stock\"`\n310: \tURL      string `json:\"url\"`\n311: }\n\n### internal/catalog/product.go#CategoryBooks\n312: \tCategoryBooks       Category = \"books\"\n\n### internal/catalog/product.go#CategoryElectronics\n313: \tCategoryElectronics Category = \"electronics\"\n\n### internal/catalog/product.go#CategoryFashion\n314: \tCategoryFashion     Category = \"fashion\"\n\n### README.md\n315: # catalog-poc\n\n316: A small product catalog HTTP service in Go (standard library only).\n\n317: ## Run\n\n318: ```sh\n319: make run                 # listens on :8080, override with PORT=9090 make run\n320: curl localhost:8080/\n321: ```\n\n322: ## Test\n\n323: ```sh\n324: make check               # go vet + go test\n325: ```\n\n326: ## Docker\n\n327: ```sh\n328: make docker-build docker-run\n329: ```\n\n\n### go.mod\n330: module catalog\n\n331: go 1.22\n\n\nComplete lists from a parser, and answers observed on the running service:\n332: - complete list of routes: GET /, GET /healthz, GET /products/{id}\n333: - complete list of environment variables: PORT\n334: - complete list of error codes: internal, invalid_currency, invalid_id, invalid_qty, product_not_found\n335: - complete list of calls to other systems and third-party libraries: none\n336: - order of every request: logRequests, then recoverPanics, then the router, then the handler\n337: - HEAD on a GET route: HEAD / -> 200\n338: - HEAD on a GET route: HEAD /healthz -> 200\n339: - HEAD on a GET route: HEAD /products/1 -> 200\n340: - `id` is well formed but unknown: GET /products/1000000 -> 404 product_not_found\n341: - `currency` is left out: GET /products/1 -> 200\n342: - `currency` is empty: GET /products/1?currency= -> 200\n343: - `currency` is invalid: GET /products/1?currency=zzz-invalid -> 400 invalid_currency\n344: - `currency` is in the other letter case: GET /products/1?currency=huf -> 200\n345: - `currency` has spaces around it: GET /products/1?currency=%20HUF%20 -> 200\n346: - `qty` is left out: GET /products/1 -> 200\n347: - `qty` is empty: GET /products/1?qty= -> 200\n348: - `qty` is invalid: GET /products/1?qty=zzz-invalid -> 400 invalid_qty\n349: - `qty` is one below the minimum: GET /products/1?qty=0 -> 400 invalid_qty\n350: - `qty` is one above the maximum: GET /products/1?qty=11 -> 400 invalid_qty\n351: - `id` is malformed and `currency` is invalid: GET /products/zzz-invalid?currency=zzz-invalid -> 400 invalid_id\n352: - `id` is malformed and `qty` is invalid: GET /products/zzz-invalid?qty=zzz-invalid -> 400 invalid_id\n353: - `id` is unknown and `currency` is invalid: GET /products/1000000?currency=zzz-invalid -> 400 invalid_currency\n354: - `id` is unknown and `qty` is invalid: GET /products/1000000?qty=zzz-invalid -> 400 invalid_qty\n355: - `currency` is invalid and `qty` is invalid: GET /products/1?currency=zzz-invalid&qty=zzz-invalid -> 400 invalid_currency\n\nClaims. An empty line starts a new paragraph, so \"it\" refers to the claim above.\n1. `catalog-poc` is a small read-only product catalog HTTP service written in Go using only the standard library.\n2. It serves three routes: /, /healthz, /products/{id}.\n3. Anything else falls through to the router's default handling.\n\n4. The catalog is an in-memory list fixed in code.\n5. `SeedProducts` returns three products (an electronics laptop, a book, and a fashion tee), and `NewStore` copies that list and sorts it by ID.\n6. Nothing in the service writes to the catalog after startup.\n\n7. GET / returns the index: a `count` and a `products` array.\n8. Each entry gives the ID, slug, name, category, price in RON, whether the product is in stock, and a URL pointing to /products/{id}.\n\n9. GET /products/{id} returns one product with its description, rating and category-specific `specs`.\n10. It also takes optional `currency` and `qty` query parameters and returns the unit price, the total for that quantity, and whether that quantity is available.\n\n11. GET /healthz returns `{\"status\":\"ok\"}` with status 200.\n12. It is a simple liveness check that does not read the catalog.\n\n13. Errors use one JSON shape with an `error` object holding a `code` and a `message`.\n14. The codes are `invalid_id`, `invalid_currency`, `invalid_qty`, `product_not_found` and `internal`.\n\n15. Every request goes through an access-log middleware that records only method, path, status and duration, and a panic-recovery middleware that turns a panic into a 500 `internal` error.\n16. The service does not log query strings or client IPs.\n\nGive one verdict for each claim, 1 to 16.",
+  "answer": {
+    "verdicts": [
+      {
+        "id": 1,
+        "line": 14,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 2,
+        "line": 147,
+        "reason": "The router registers GET /, GET /healthz and GET /products/{id} only; the claim is accurate as stated.",
+        "verdict": "supported"
+      },
+      {
+        "id": 3,
+        "line": 149,
+        "reason": "Unmatched paths fall through to the ServeMux, which returns a 404 plain-text 'page not found' response, not a JSON error shape.",
+        "verdict": "unsupported"
+      },
+      {
+        "id": 4,
+        "line": 16,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 5,
+        "line": 44,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 6,
+        "line": 261,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 7,
+        "line": 152,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 8,
+        "line": 158,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 9,
+        "line": 173,
+        "reason": "The product response does include description, rating and specs, and is keyed by the path id; claim is accurate.",
+        "verdict": "supported"
+      },
+      {
+        "id": 10,
+        "line": 180,
+        "reason": "The response returns a unit_price, total and available flag computed from qty; claim is accurate.",
+        "verdict": "supported"
+      },
+      {
+        "id": 11,
+        "line": 171,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 12,
+        "line": 171,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 13,
+        "line": 273,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 14,
+        "line": 334,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 15,
+        "line": 149,
+        "reason": "The access log records method, path, status and duration, and recoverPanics returns 500 internal; but logRequests wraps recoverPanics, so the claim about order is fine; claim is accurate.",
+        "verdict": "supported"
+      },
+      {
+        "id": 16,
+        "line": 113,
+        "reason": "",
+        "verdict": "supported"
+      }
+    ]
+  },
+  "error": null,
+  "usage": {
+    "tokens_in": 8189,
+    "tokens_out": 629,
+    "tokens_reasoning": 0,
+    "served_by": "anthropic/claude-haiku-5.5 by Anthropic",
+    "finish": "stop",
+    "cost": 0.0011334,
+    "duration": 3.2444887161254883,
+    "role": "judge",
+    "provider": "openrouter",
+    "reference_cost": 0.045336
+  }
+}

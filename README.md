@@ -19,7 +19,7 @@ flowchart LR
 
 ## Start it
 
-You need Docker with Compose, and a language model: a local one through LM Studio, Ollama or vLLM, or a key for OpenAI or Anthropic. Go and Python are in the container.
+You need Docker with Compose, and a language model: an Anthropic API key for the default, Claude Haiku 5.5, or an OpenAI key, or a local model through LM Studio, Ollama or vLLM. Go and Python are in the container.
 
 **1. Create your settings**
 
@@ -32,11 +32,9 @@ Set at least these in `local.env`:
 | Setting | Value |
 |---|---|
 | `TARGET_REPO` | Your fork, as `owner/name` |
-| `LOCAL_BASE_URL` | The model server, ending in `/v1` |
-| `LOCAL_MODEL` | The name exactly as the server lists it |
-| `LOCAL_CONTEXT_TOKENS` | The context length the model is loaded with. 32768 is safe, 16384 is enough for catalog-poc |
+| `ANTHROPIC_API_KEY` | Your key from the [Claude Console](https://platform.claude.com/) |
 
-To use a cloud model instead, see [Choose the models](#choose-the-models).
+Your source code is sent to the model's provider. To keep it on your own network, use a local model: see [Choose the models](#choose-the-models).
 
 **2. Check the connections**
 
@@ -50,7 +48,7 @@ To use a cloud model instead, see [Choose the models](#choose-the-models).
 ./docagent run
 ```
 
-This one command builds the container, clones the repo fresh and documents it. With a local 35B model the first run takes 13 to 17 minutes for catalog-poc. Nearly all of that is the model writing.
+This one command builds the container, clones the repo fresh and documents it. With Claude Haiku 5.5 a full run takes about 2 minutes and 3 cents for catalog-poc. With a local 35B model it takes about 15 minutes.
 
 Without the helper script: `docker compose build && docker compose run --rm agent run`.
 
@@ -76,25 +74,25 @@ If the container, the machine or the model server goes down, the run continues a
 
 ## Choose the models
 
-The agent has three roles that use a model: the **analyst** describes each route, the **writer** writes the text and the **judge** checks it. Out of the box all three use your local model. You change this in `local.env`.
+The agent has three roles that use a model: the **analyst** describes each route, the **writer** writes the text and the **judge** checks it. Out of the box all three use Claude Haiku 5.5. You change this in `local.env`.
 
 **Switch everything with one word:**
 
 ```sh
-LLM=local        # or openai, or anthropic
+LLM=anthropic    # or openai, or local
 ```
 
 | Provider | What you fill in once |
 |---|---|
-| `local` (default) | `LOCAL_BASE_URL`, `LOCAL_MODEL`. LM Studio, Ollama or vLLM |
+| `anthropic` (default) | `ANTHROPIC_API_KEY`, and `ANTHROPIC_MODEL` if you want another model |
 | `openai` | `OPENAI_API_KEY`, and `OPENAI_MODEL` if you want another model |
-| `anthropic` | `ANTHROPIC_API_KEY`, and `ANTHROPIC_MODEL` if you want another model |
+| `local` | `LOCAL_BASE_URL`, ending in `/v1`, `LOCAL_MODEL`, exactly as the server lists it, and `LOCAL_CONTEXT_TOKENS`, the context length it is loaded with. LM Studio, Ollama or vLLM |
 
 **Give each role its own model.** An empty setting means "the same as `LLM`".
 
 | You want | Set |
 |---|---|
-| Only the judge in the cloud | `JUDGE_LLM=anthropic` |
+| Another provider only for the judge | `JUDGE_LLM=openai` |
 | Three providers | `ANALYST_LLM=local`, `WRITER_LLM=openai`, `JUDGE_LLM=anthropic` |
 | Three models on one server | `ANALYST_MODEL=...`, `WRITER_MODEL=...`, `JUDGE_MODEL=...` |
 | A second local server | `JUDGE_LLM=other`, and `OTHER_BASE_URL`, `OTHER_MODEL` |
@@ -131,7 +129,7 @@ The agent pushes only to `docagent/*` branches of `TARGET_REPO`. It refuses to p
 Run the same command. The agent looks for commits newer than the last documented one.
 
 - **None:** it stops after about a second and uses no tokens.
-- **Some:** it edits the routes and sections whose code changed. The judge checks only new sentences and sentences about changed code. Small commits took 8 to 12 minutes in our tests. At the end it writes a short summary of what changed in the documentation, about 10 seconds extra, for the pull request and the web page.
+- **Some:** it edits the routes and sections whose code changed. The judge checks only new sentences and sentences about changed code. An update took 2 to 3 minutes with Claude Haiku 5.5 in our tests, and 8 to 12 with a local model. At the end it writes a short summary of what changed in the documentation, about 10 seconds extra, for the pull request and the web page.
 
 A new branch counts as "some" if it builds on a documented commit. To try a change on a branch, set `TARGET_REF` to it.
 
@@ -170,5 +168,6 @@ In your fork:
 - [DESIGN.md](DESIGN.md): the choices, verification, limits and next steps
 - [Architecture](docs/architecture.md): diagrams, what each step sees, code map
 - [State machine and tracing](docs/state-and-tracing.md)
+- [Example run](examples/README.md): the full trace of one run on catalog-poc
 - [The web page](docs/web-page.md), with screenshots
 - Tests: `./docagent test`. They use a scripted model, so they need no model server.

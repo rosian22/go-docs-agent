@@ -1,0 +1,147 @@
+{
+  "system": "You check documentation against source code. You did not write it, and you should expect mistakes.\n\nFor each numbered claim, read the source and decide:\n- supported: the source shows that every part of the claim is true.\n- unsupported: any part is wrong, even one word such as \"missing\", \"invalid\", \"always\" or \"only\", or the source does not show it. Say which part and what the code really does.\nThe source is only a part of the service. Not seeing something there does not prove that it does not exist. A claim that something is missing, not defined or not tested is supported only if the complete lists or the code itself prove it. The lists are complete: if a claim says that something on them does not exist, it is unsupported.\nCheck direction and order carefully: rounding up or down, which check runs first, > or >=, before or after conversion, always or only sometimes. Check units too: an amount in a response is in the currency itself, even if the code calculates in minor units.\nEvery line starts with its number. line is the number of the one line that decides the matter.\nreason: for an unsupported claim, one short sentence that says what the code really does. For a supported claim, leave it empty (\"\").",
+  "user": "Source code:\n\n### cmd/server/main.go#envOr\n1: func envOr(key, fallback string) string {\n2: \tif v := os.Getenv(key); v != \"\" {\n3: \t\treturn v\n4: \t}\n5: \treturn fallback\n6: }\n\n### cmd/server/main.go#main\n7: func main() {\n8: \tlogger := slog.New(slog.NewJSONHandler(os.Stdout, nil))\n9: \tif err := run(logger); err != nil {\n10: \t\tlogger.Error(\"server stopped\", \"err\", err)\n11: \t\tos.Exit(1)\n12: \t}\n13: }\n\n### cmd/server/main.go#run\n14: func run(logger *slog.Logger) error {\n15: \taddr := \":\" + envOr(\"PORT\", \"8080\")\n16: \tstore := catalog.NewStore(catalog.SeedProducts())\n\n17: \tsrv := &http.Server{\n18: \t\tAddr:              addr,\n19: \t\tHandler:           httpapi.NewRouter(store, logger),\n20: \t\tReadHeaderTimeout: 5 * time.Second,\n21: \t\tReadTimeout:       10 * time.Second,\n22: \t\tWriteTimeout:      10 * time.Second,\n23: \t\tIdleTimeout:       60 * time.Second,\n24: \t}\n\n25: \tctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)\n26: \tdefer stop()\n\n27: \terrCh := make(chan error, 1)\n28: \tgo func() {\n29: \t\tlogger.Info(\"listening\", \"addr\", addr)\n30: \t\terrCh <- srv.ListenAndServe()\n31: \t}()\n\n32: \tselect {\n33: \tcase err := <-errCh:\n34: \t\treturn err\n35: \tcase <-ctx.Done():\n36: \t}\n\n37: \tlogger.Info(\"shutting down\")\n38: \tshutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)\n39: \tdefer cancel()\n40: \treturn srv.Shutdown(shutdownCtx)\n41: }\n\n### internal/catalog/store.go#NewStore\n42: func NewStore(products []Product) *Store {\n43: \tsorted := slices.Clone(products)\n44: \tslices.SortFunc(sorted, func(a, b Product) int { return cmp.Compare(a.ID, b.ID) })\n45: \treturn &Store{products: sorted}\n46: }\n\n### internal/catalog/store.go#SeedProducts\n47: // SeedProducts is the fixed catalog the PoC serves.\n48: func SeedProducts() []Product {\n49: \treturn []Product{\n50: \t\t{\n51: \t\t\tID:          1,\n52: \t\t\tSlug:        \"nimbus-14-laptop\",\n53: \t\t\tName:        \"Nimbus 14 Laptop\",\n54: \t\t\tDescription: \"14-inch ultralight laptop for everyday work.\",\n55: \t\t\tCategory:    CategoryElectronics,\n56: \t\t\tPriceMinor:  349999,\n57: \t\t\tStock:       12,\n58: \t\t\tRating:      4.6,\n59: \t\t\tSpecs: LaptopSpecs{\n60: \t\t\t\tBrand:          \"Nimbus\",\n61: \t\t\t\tCPU:            \"8-core 3.2 GHz\",\n62: \t\t\t\tRAMGB:          16,\n63: \t\t\t\tStorageGB:      512,\n64: \t\t\t\tScreenInches:   14,\n65: \t\t\t\tWarrantyMonths: 24,\n66: \t\t\t},\n67: \t\t},\n68: \t\t{\n69: \t\t\tID:              2,\n70: \t\t\tSlug:            \"the-pragmatic-gopher\",\n71: \t\t\tName:            \"The Pragmatic Gopher\",\n72: \t\t\tDescription:     \"A practical guide to writing maintainable Go services.\",\n73: \t\t\tCategory:        CategoryBooks,\n74: \t\t\tPriceMinor:      8990,\n75: \t\t\tDiscountPercent: 20,\n76: \t\t\tStock:           3,\n77: \t\t\tRating:          4.8,\n78: \t\t\tSpecs: BookSpecs{\n79: \t\t\t\tAuthor:   \"Jane Gopher\",\n80: \t\t\t\tPages:    312,\n81: \t\t\t\tISBN:     \"978-0-00-000000-2\",\n82: \t\t\t\tLanguage: \"en\",\n83: \t\t\t\tFormat:   \"paperback\",\n84: \t\t\t},\n85: \t\t},\n86: \t\t{\n87: \t\t\tID:          3,\n88: \t\t\tSlug:        \"basic-cotton-tee\",\n89: \t\t\tName:        \"Basic Cotton Tee\",\n90: \t\t\tDescription: \"Regular-fit crew neck t-shirt.\",\n91: \t\t\tCategory:    CategoryFashion,\n92: \t\t\tPriceMinor:  5900,\n93: \t\t\tStock:       0,\n94: \t\t\tRating:      4.1,\n95: \t\t\tSpecs: ApparelSpecs{\n96: \t\t\t\tSizes:    []string{\"S\", \"M\", \"L\", \"XL\"},\n97: \t\t\t\tColor:    \"navy\",\n98: \t\t\t\tMaterial: \"100% cotton\",\n99: \t\t\t},\n100: \t\t},\n101: \t}\n102: }\n\n### internal/httpapi/middleware.go#logRequests\n103: // logRequests writes one access-log line per request.\n104: // Data minimisation (GDPR): only method, path, status and duration are logged;\n105: // query strings and client IPs are left out on purpose.\n106: func logRequests(logger *slog.Logger, next http.Handler) http.Handler {\n107: \treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n108: \t\tstart := time.Now()\n109: \t\trec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}\n110: \t\tnext.ServeHTTP(rec, r)\n111: \t\tlogger.Info(\"request\",\n112: \t\t\t\"method\", r.Method,\n113: \t\t\t\"path\", r.URL.Path,\n114: \t\t\t\"status\", rec.status,\n115: \t\t\t\"duration_ms\", time.Since(start).Milliseconds(),\n116: \t\t)\n117: \t})\n118: }\n\n### internal/httpapi/middleware.go#recoverPanics\n119: func recoverPanics(logger *slog.Logger, next http.Handler) http.Handler {\n120: \treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n121: \t\tdefer func() {\n122: \t\t\tv := recover()\n123: \t\t\tif v == nil {\n124: \t\t\t\treturn\n125: \t\t\t}\n126: \t\t\tif v == http.ErrAbortHandler {\n127: \t\t\t\tpanic(v)\n128: \t\t\t}\n129: \t\t\tlogger.Error(\"panic\", \"path\", r.URL.Path, \"panic\", v, \"stack\", string(debug.Stack()))\n130: \t\t\twriteError(w, http.StatusInternalServerError, \"internal\", \"internal server error\")\n131: \t\t}()\n132: \t\tnext.ServeHTTP(w, r)\n133: \t})\n134: }\n\n### internal/httpapi/middleware.go#statusRecorder.Unwrap\n135: func (r *statusRecorder) Unwrap() http.ResponseWriter {\n136: \treturn r.ResponseWriter\n137: }\n\n### internal/httpapi/middleware.go#statusRecorder.WriteHeader\n138: func (r *statusRecorder) WriteHeader(code int) {\n139: \tr.status = code\n140: \tr.ResponseWriter.WriteHeader(code)\n141: }\n\n### internal/httpapi/router.go#NewRouter\n142: // NewRouter returns the HTTP handler of the catalog service.\n143: func NewRouter(store *catalog.Store, logger *slog.Logger) http.Handler {\n144: \th := &handlers{store: store}\n\n145: \tmux := http.NewServeMux()\n146: \tmux.HandleFunc(\"GET /{$}\", h.index)\n147: \tmux.HandleFunc(\"GET /products/{id}\", h.product)\n148: \tmux.HandleFunc(\"GET /healthz\", h.healthz)\n\n149: \treturn logRequests(logger, recoverPanics(logger, mux))\n150: }\n\n### internal/httpapi/handlers.go#handlers.healthz\n151: func (h *handlers) healthz(w http.ResponseWriter, _ *http.Request) {\n152: \twriteJSON(w, http.StatusOK, HealthResponse{Status: \"ok\"})\n153: }\n\n### internal/catalog/product.go#CategoryBooks\n154: \tCategoryBooks       Category = \"books\"\n\n### internal/catalog/product.go#CategoryElectronics\n155: \tCategoryElectronics Category = \"electronics\"\n\n### internal/catalog/product.go#CategoryFashion\n156: \tCategoryFashion     Category = \"fashion\"\n\n### Makefile\n157: BIN   := bin/catalog\n158: IMAGE := catalog-poc:local\n159: PORT  ?= 8080\n\n160: .PHONY: run build test vet check docker-build docker-run clean\n\n161: run:\n162: \tPORT=$(PORT) go run ./cmd/server\n\n163: build:\n164: \tCGO_ENABLED=0 go build -trimpath -o $(BIN) ./cmd/server\n\n165: test:\n166: \tgo test ./...\n\n167: vet:\n168: \tgo vet ./...\n\n169: check: vet test\n\n170: docker-build:\n171: \tdocker build -t $(IMAGE) .\n\n172: docker-run:\n173: \tdocker run --rm -p $(PORT):8080 $(IMAGE)\n\n174: clean:\n175: \trm -rf bin\n\n\n### Dockerfile\n176: FROM golang:1.26-alpine AS build\n177: WORKDIR /src\n178: COPY go.mod ./\n179: COPY cmd ./cmd\n180: COPY internal ./internal\n181: RUN CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w\" -o /out/catalog ./cmd/server\n\n182: FROM gcr.io/distroless/static-debian12:nonroot\n183: COPY --from=build /out/catalog /catalog\n184: ENV PORT=8080\n185: EXPOSE 8080\n186: USER nonroot:nonroot\n187: ENTRYPOINT [\"/catalog\"]\n\n\n### go.mod\n188: module catalog\n\n189: go 1.22\n\n\n### README.md\n190: # catalog-poc\n\n191: A small product catalog HTTP service in Go (standard library only).\n\n192: ## Run\n\n193: ```sh\n194: make run                 # listens on :8080, override with PORT=9090 make run\n195: curl localhost:8080/\n196: ```\n\n197: ## Test\n\n198: ```sh\n199: make check               # go vet + go test\n200: ```\n\n201: ## Docker\n\n202: ```sh\n203: make docker-build docker-run\n204: ```\n\n\n### .dockerignore\n205: .git\n206: .idea\n207: .vscode\n208: bin\n209: .env\n210: *.md\n\n\nComplete lists from a parser, and answers observed on the running service:\n211: - complete list of routes: GET /, GET /healthz, GET /products/{id}\n212: - complete list of environment variables: PORT\n213: - complete list of error codes: internal, invalid_currency, invalid_id, invalid_qty, product_not_found\n214: - complete list of calls to other systems and third-party libraries: none\n215: - HEAD on a GET route: HEAD / -> 200\n216: - HEAD on a GET route: HEAD /healthz -> 200\n217: - HEAD on a GET route: HEAD /products/1 -> 200\n\nClaims. An empty line starts a new paragraph, so \"it\" refers to the claim above.\n1. The service reads one environment variable, `PORT`, and listens on `:8080` when it is unset or empty.\n2. The `envOr` helper returns the fallback for an empty value.\n\n3. `make run` starts the server with `go run ./cmd/server` and passes `PORT` through; the default is 8080.\n\n4. `make build` compiles a static binary with `CGO_ENABLED=0` and `-trimpath` into `bin/catalog`.\n\n5. `make test` runs `go test ./...`, `make vet` runs `go vet ./...`, and `make check` runs vet then test.\n\n6. `make clean` removes the `bin` directory.\n\n7. `make docker-build` builds the image `catalog-poc:local` in two stages.\n8. The first stage uses `golang:1.26-alpine` to build the binary with `CGO_ENABLED=0`, `-trimpath` and `-s -w` linker flags.\n\n9. The final stage uses `gcr.io/distroless/static-debian12:nonroot`, copies only the binary to `/catalog`, and runs as `nonroot:nonroot`.\n\n10. `make docker-run` maps host `$(PORT)` to container port 8080; the image sets `ENV PORT=8080` and exposes 8080.\n\n11. The `.dockerignore` file excludes `.git`, `.idea`, `.vscode`, `bin`, `.env` and `*.md` from the build context.\n\n12. `go.mod` declares `go 1.22`, while the Docker build stage uses `golang:1.26-alpine`.\n13. The Go toolchain in the image is therefore newer than the version declared in the module file.\n\n14. The HTTP server sets `ReadHeaderTimeout` to 5 seconds, `ReadTimeout` and `WriteTimeout` to 10 seconds each, and `IdleTimeout` to 60 seconds.\n\n15. The server stops on `os.Interrupt` or `SIGTERM`.\n16. It then calls `Shutdown` with a 10-second timeout.\n\n17. `GET /healthz` returns HTTP 200 with a JSON body containing status `ok`.\n18. `HEAD /healthz` also returns 200.\n\n19. Each request writes one JSON log line with `method`, `path`, `status` and `duration_ms`.\n20. Query strings and client IPs are not logged.\n\n21. A panic in a handler is logged with the path and stack, and the client receives HTTP 500 with error code `internal`.\n\nGive one verdict for each claim, 1 to 21.",
+  "answer": {
+    "verdicts": [
+      {
+        "id": 1,
+        "line": 15,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 2,
+        "line": 2,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 3,
+        "line": 162,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 4,
+        "line": 164,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 5,
+        "line": 166,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 6,
+        "line": 175,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 7,
+        "line": 171,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 8,
+        "line": 181,
+        "reason": "",
+        "verdict": "unsupported"
+      },
+      {
+        "id": 9,
+        "line": 183,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 10,
+        "line": 173,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 11,
+        "line": 205,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 12,
+        "line": 176,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 13,
+        "line": 189,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 14,
+        "line": 20,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 15,
+        "line": 25,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 16,
+        "line": 38,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 17,
+        "line": 152,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 18,
+        "line": 216,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 19,
+        "line": 111,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 20,
+        "line": 104,
+        "reason": "",
+        "verdict": "supported"
+      },
+      {
+        "id": 21,
+        "line": 129,
+        "reason": "",
+        "verdict": "supported"
+      }
+    ]
+  },
+  "error": null,
+  "usage": {
+    "tokens_in": 5414,
+    "tokens_out": 559,
+    "tokens_reasoning": 0,
+    "served_by": "anthropic/claude-haiku-5.5 by Google",
+    "finish": "stop",
+    "cost": 0.0008209,
+    "duration": 2.8732571601867676,
+    "role": "judge",
+    "provider": "openrouter",
+    "reference_cost": 0.032836
+  }
+}
