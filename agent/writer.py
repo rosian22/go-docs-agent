@@ -4,7 +4,7 @@ import re
 
 from .text import real_quote, sentences, squash
 
-VERSION = "writer-8"
+VERSION = "writer-9"
 JUDGE_VERSION = "judge-4"
 WRITE_SYSTEM = """You write documentation for a Go HTTP service, for an engineer who has never seen it. You get source code, each piece under its cite key.
 
@@ -71,8 +71,8 @@ SECTIONS = {
                  "must": lambda f, files: [r["path"] for r in f["routes"]]},
     "architecture": {"file": "architecture.md", "title": "Architecture and request flow", "files": [],
                      "symbols": lambda f: _in_dirs(f, "func", "type"),
-                     "brief": "What each package is responsible for and how they depend on each other. Then follow one request from the server through the middleware, router, handler and store to the JSON response. Then start-up and shutdown. 8 to 14 blocks.",
-                     "must": lambda f, files: [p["dir"] for p in f["packages"]]},
+                     "brief": "What each package is responsible for and how they depend on each other. Then follow one request from the server through the middleware, router, handler and store to the JSON response. Then start-up and shutdown. For each call to another system: what it is for, when it happens, and what the service does when it fails or is slow. 8 to 14 blocks.",
+                     "must": lambda f, files: [p["dir"] for p in f["packages"]] + [name for name, *_ in external_calls(f)]},
     "business-rules": {"file": "business-rules.md", "title": "Business rules", "files": [], "symbols": _slices,
                        "brief": "Every rule behind the numbers and flags in the responses: prices and discounts, currencies and conversion, quantity, totals, stock and availability, and fields that appear only sometimes. Say in which unit and at which moment each calculation and rounding happens. Compare rules that look alike but differ between routes. 10 to 18 blocks.",
                        "must": lambda f, files: sorted({p["name"] for r in f["routes"] for p in r["params"]} | {v for x in f["fields"] for v in x.get("enum", []) if x["json"] == "currency"} | {x["json"] for x in f["fields"] if x.get("optional")})},
@@ -102,10 +102,24 @@ def section_context(root, facts, files, sid):
     for k in sec["symbols"](facts):
         if k in facts["symbols"] and k not in src:
             src[k] = symbol_source(root, facts, k)
+    # An address or a timeout is often a constant next to the function. Handlers bring theirs along already.
+    inside, calls_out = set(_slices(facts)), {c["symbol"] for c in facts.get("external", [])}
+    todo = [k for k in src if k not in inside or k in calls_out]
+    for k in todo:
+        for used in facts["symbols"][k].get("uses", []):
+            if used in facts["symbols"] and used not in src:
+                src[used] = symbol_source(root, facts, used)
+                todo.append(used)
     for f in sec["files"]:
         if f in files:
             src[f] = files[f]
     return src, list(dict.fromkeys(sec["must"](facts, files)))
+
+
+def unread(facts, sources):
+    """Declarations that no page and no route was written from. A change there would go unnoticed."""
+    seen = {k for keys in sources for k in keys} | set(_slices(facts))
+    return sorted(k for k, s in facts["symbols"].items() if k not in seen and s["kind"] != "test")
 
 
 def render_source(src):
@@ -125,9 +139,15 @@ def observed_notes(observed, routes=None, router=True) -> str:
     return "\n".join(lines)
 
 
+def external_calls(facts):
+    """(name the docs must use, kind, target, symbol) for everything the service calls outside its own code."""
+    return [(c["target"] if c["kind"] == "library" else c["symbol"].split("#")[1], c["kind"], c["target"], c["symbol"]) for c in facts.get("external", [])]
+
+
 def complete_lists(facts) -> str:
     """What exists, from the parser. Without it, "not in the code I was shown" turns into "does not exist"."""
-    lists = {"routes": [r["id"] for r in facts["routes"]], "environment variables": [e["name"] for e in facts["env_vars"]], "error codes": _codes(facts)}
+    lists = {"routes": [r["id"] for r in facts["routes"]], "environment variables": [e["name"] for e in facts["env_vars"]], "error codes": _codes(facts),
+             "calls to other systems and third-party libraries": [f"{name} ({kind}, in {symbol.split('#')[0]})" for name, kind, _, symbol in external_calls(facts)]}
     return "".join(f"- complete list of {name}: {', '.join(dict.fromkeys(items)) or 'none'}\n" for name, items in lists.items())
 
 
@@ -305,10 +325,9 @@ def claims(blocks):
     return [{"text": s, "block": i, "cites": b["cites"]} for i, b in enumerate(blocks, 1) for s in sentences(b["text"])]
 
 
-def quick_schema(n, last_line):
-    number = {"type": "integer", "minimum": 1}
+def quick_schema(n):
     return _obj({"verdicts": {"type": "array", "minItems": n, "maxItems": n, "items": _obj({
-        "id": {**number, "maximum": n}, "line": {**number, "maximum": last_line}, "reason": {"type": "string"}, "verdict": {"type": "string", "enum": ["supported", "unsupported"]}})}})
+        "id": {"type": "integer", "minimum": 1, "maximum": n}, "line": {"type": "integer"}, "reason": {"type": "string"}, "verdict": {"type": "string", "enum": ["supported", "unsupported"]}})}})
 
 
 def evidence_text(src, notes) -> str:
@@ -356,8 +375,9 @@ def judge(ask, src, claims, notes):
     just as good at finding mistakes, but it doubts more correct claims. See evals/judge_eval.py."""
     evidence = evidence_text(src, notes)
     numbered_evidence, lines = number_lines(evidence)
-    answer = ask(False, QUICK_SYSTEM, judge_prompt(numbered_evidence, claims), quick_schema(len(claims), len(lines)))
-    quick = [{**v, "quote": lines[v["line"] - 1]} for v in answer["verdicts"]]
+    answer = ask(False, QUICK_SYSTEM, judge_prompt(numbered_evidence, claims), quick_schema(len(claims)))
+    # No such line, often 0, means the judge found no proof. The full check decides then.
+    quick = [{**v, "quote": lines[v["line"] - 1] if 1 <= v["line"] <= len(lines) else ""} for v in answer["verdicts"]]
     verdicts = read_verdicts(quick, claims, src, notes)
     doubts = [i for i, v in enumerate(verdicts) if v["verdict"] != "confirmed"]
     quick_by_id = {v["id"]: v for v in quick}

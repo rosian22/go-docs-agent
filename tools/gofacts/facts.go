@@ -6,7 +6,9 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -26,6 +28,7 @@ type Facts struct {
 	Schemas         map[string]Schema `json:"schemas"`
 	Fields          []FieldFact       `json:"fields"`
 	Tests           []TestFact        `json:"tests"`
+	External        []ExternalCall    `json:"external"` // calls that leave this module
 }
 
 type PackageFact struct {
@@ -46,6 +49,8 @@ type Symbol struct {
 	Decl    int    `json:"decl"`  // line of the declaration itself
 	End     int    `json:"end"`
 	Value   string `json:"value,omitempty"`
+
+	Uses []string `json:"uses,omitempty"` // package-level constants and variables a function reads
 }
 
 type Route struct {
@@ -68,9 +73,9 @@ type Param struct {
 }
 
 type Response struct {
-	Status   int               `json:"status"`
-	BodyType string            `json:"body_type,omitempty"`
-	Schema   Schema            `json:"body_schema,omitempty"`
+	Status   int    `json:"status"`
+	BodyType string `json:"body_type,omitempty"`
+	Schema   Schema `json:"body_schema,omitempty"`
 	body     types.Type
 	Consts   map[string]string `json:"consts,omitempty"` // constant string args by parameter name, e.g. code
 	Source   string            `json:"source"`
@@ -149,7 +154,7 @@ func Extract(root string) (*Facts, error) {
 	}
 	x := &extractor{root: root, fset: fset, pkgs: pkgs, local: map[*types.Package]bool{}, funcs: map[*types.Func]*fnInfo{},
 		write: map[*types.Func]*writer{}, assign: map[*types.Var][]assigned{},
-		facts: &Facts{Symbols: map[string]Symbol{}, Schemas: map[string]Schema{}, Routes: []Route{}, GlobalResponses: []Response{}, Middleware: []string{}, EnvVars: []EnvVar{}, Fields: []FieldFact{}, Tests: []TestFact{}}}
+		facts: &Facts{Symbols: map[string]Symbol{}, Schemas: map[string]Schema{}, Routes: []Route{}, GlobalResponses: []Response{}, Middleware: []string{}, EnvVars: []EnvVar{}, Fields: []FieldFact{}, Tests: []TestFact{}, External: []ExternalCall{}}}
 	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].PkgPath < pkgs[j].PkgPath })
 	for _, p := range pkgs {
 		x.local[p.Types] = true
@@ -159,11 +164,13 @@ func Extract(root string) (*Facts, error) {
 	}
 	x.indexDecls()
 	x.indexAssignments()
+	x.findUses()
 	x.findWriters()
 	x.findRoutes()
 	x.findGlobalResponses()
 	x.findMiddleware()
 	x.findEnv()
+	x.findExternal()
 	x.buildSchemas()
 	x.findTests()
 	return x.facts, nil
@@ -392,7 +399,8 @@ func (x *extractor) findWriters() {
 	}
 }
 
-// reach returns the module functions reachable from fn, fn first.
+// reach returns the module functions reachable from fn, fn first. A call
+// through an interface of this module reaches everything that implements it.
 func (x *extractor) reach(fn *types.Func) []*types.Func {
 	seen, order := map[*types.Func]bool{fn: true}, []*types.Func{fn}
 	for i := 0; i < len(order); i++ {
@@ -402,9 +410,13 @@ func (x *extractor) reach(fn *types.Func) []*types.Func {
 		}
 		ast.Inspect(fi.decl.Body, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok {
-				if t, ok := fi.pkg.TypesInfo.Uses[id].(*types.Func); ok && x.funcs[t] != nil && !seen[t] {
-					seen[t] = true
-					order = append(order, t)
+				if t, ok := fi.pkg.TypesInfo.Uses[id].(*types.Func); ok {
+					for _, t := range append(x.implementations(t), t) {
+						if x.funcs[t] != nil && !seen[t] {
+							seen[t] = true
+							order = append(order, t)
+						}
+					}
 				}
 			}
 			return true
@@ -518,6 +530,14 @@ func (x *extractor) addRoute(pattern string, h *types.Func) {
 	for _, resp := range r.Responses {
 		for _, s := range x.typeSymbols(resp.body) {
 			slice[s] = true
+		}
+	}
+	for todo := slices.Collect(maps.Keys(slice)); len(todo) > 0; todo = todo[1:] {
+		for _, u := range x.facts.Symbols[todo[0]].Uses {
+			if !slice[u] {
+				slice[u] = true
+				todo = append(todo, u)
+			}
 		}
 	}
 	for s := range slice {

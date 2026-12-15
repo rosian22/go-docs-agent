@@ -85,13 +85,15 @@ Two kinds of mistakes came back with every model we tried, so code now handles t
 - **What the tests cover.** The models guessed, and the judge believed them. The writer no longer sees the test code and may not write about it. "Changing the service safely" ends with a list read from the test code: inputs, table cases and the conditions that fail the test. It also names error codes that no test file contains.
 - **Other HTTP methods.** "Anything but `GET` returns 405" looks right in the code, but Go also answers `HEAD` on a `GET` route. The agent now sends `HEAD` and gives the answer to the writer and the judge. A sentence that forgets `HEAD` goes back to the writer.
 
+A third kind we found by testing a change: **a new outside service behind the same API**. The Swagger file does not change, and a handler that calls the client through an interface looks almost the same. `gofacts` now lists every call that leaves the service (HTTP, database, network, email, programs, third-party libraries) and follows interfaces to the code behind them. The architecture page must explain each one, and code adds a table and an arrow in the diagram.
+
 ## What each step sees and does
 
 | Step | Sees | Produces | Tools |
 |---|---|---|---|
 | Clone the fork | Fork, original repo, last result | Working copy, list of new commits | git, go |
-| Extract facts | All Go code | `facts.json`: routes, params, error codes, JSON schemas, env vars, symbols, and what each Go test tries | `gofacts` (our Go program) |
-| Detect changes | Hash of the code behind each route and section | To-do list | none |
+| Extract facts | All Go code | `facts.json`: routes, params, error codes, JSON schemas, env vars, symbols, calls to other systems, and what each Go test tries | `gofacts` (our Go program) |
+| Detect changes | Hash of the code behind each route and section | To-do list, and code that no page was written from | none |
 | API analyst | One route: its facts and only the code it reaches | Summary, defaults, limits, allowed values, causes of errors | model |
 | Render annotations | Facts and specs | swag comments, `swagger.json`, `swagger.yaml` | swag, gofmt, `gofacts guard` |
 | Spec checks | Facts, specs, swagger, the running service | Problems per route, example answers, special cases such as an empty or wrong value, and how each `GET` route answers `HEAD` | go, HTTP |
@@ -119,6 +121,8 @@ The last documented commit is saved in `docs/docagent.json`, next to the docs, a
 
 Commits decide **whether** to work. Hashes decide **what** to redo, because a diff alone is misleading: a change to `UnitPrice()` in `pricing.go` touches no handler, yet it changes the answers of two routes.
 
+The Swagger file plays no part in this decision. It is only compared with the code at the end. So a change inside the service, such as a new outside service, a timeout or a pricing rule, updates the pages written from that code even when the API stays the same. Code that no page was written from is listed in the pull request, so a gap cannot stay hidden.
+
 ## Why the model cannot invent an endpoint
 
 1. The answer's JSON schema lists the allowed parameter names, status codes, error codes and citation keys. The server enforces it while the model writes.
@@ -133,9 +137,9 @@ flowchart LR
   analyst["Analyst"] --> a{"ANALYST_LLM<br/>or else LLM"}
   writer["Writer<br/>and change summary"] --> w{"WRITER_LLM<br/>or else LLM"}
   judge["Judge"] --> j{"JUDGE_LLM<br/>or else LLM"}
-  a & w & j --> local["local, the default<br/>LOCAL_BASE_URL, LOCAL_MODEL"]
+  a & w & j --> local["local<br/>LOCAL_BASE_URL, LOCAL_MODEL"]
   a & w & j --> openai["openai<br/>OPENAI_API_KEY, OPENAI_MODEL"]
-  a & w & j --> anthropic["anthropic<br/>ANTHROPIC_API_KEY, ANTHROPIC_MODEL"]
+  a & w & j --> anthropic["anthropic, the default<br/>ANTHROPIC_API_KEY, ANTHROPIC_MODEL"]
   classDef model fill:#EEEDFE,stroke:#534AB7,color:#26215C
   class analyst,writer,judge model
 ```
