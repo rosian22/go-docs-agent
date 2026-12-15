@@ -70,7 +70,7 @@ class LLM:
         finish = "refusal" if message.get("refusal") else choice.get("finish_reason")
         return message.get("content") or message.get("refusal") or "", {
             "tokens_in": u.get("prompt_tokens", 0), "tokens_out": u.get("completion_tokens", 0), "tokens_reasoning": (u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0,
-            "served_by": r.get("model", ""), "finish": finish}
+            "served_by": r.get("model", "") + (f" by {r['provider']}" if r.get("provider") else ""), "finish": finish, "cost": u.get("cost")}
 
     def _anthropic(self, m, system, user, schema, name, effort, room):
         import anthropic  # only needed, and only loaded, when a role uses Claude
@@ -113,11 +113,12 @@ class LLM:
                 text, usage = (self._anthropic if claude else self._openai)(m, system, user, schema, name, efforts[at], min(room, limit) if limit and off else room)  # thinking counts as output
                 break
             except LLMMisconfigured as e:
-                if "HTTP 400" not in str(e) or not re.search("thinking|effort", str(e)) or at + 1 == len(efforts):
+                if "HTTP 400" not in str(e) or not re.search("thinking|reasoning|effort", str(e).lower()) or at + 1 == len(efforts):
                     raise
                 self.accepted[(m.base_url, m.name, m.effort)] = at + 1
         usage |= {"duration": time.time() - start, "role": role, "provider": m.provider}
-        usage["cost"] = (usage["tokens_in"] * m.price_input + usage["tokens_out"] * m.price_output) / 1e6
+        if usage.get("cost") is None:  # OpenRouter reports what it charged, the others do not
+            usage["cost"] = (usage["tokens_in"] * m.price_input + usage["tokens_out"] * m.price_output) / 1e6
         usage["reference_cost"] = (usage["tokens_in"] * c.reference_input + usage["tokens_out"] * c.reference_output) / 1e6
         try:
             if usage["finish"] == "length":

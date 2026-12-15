@@ -633,7 +633,7 @@ def test_each_role_calls_its_own_provider(servers):
             return (400, {"type": "error", "error": {"type": "invalid_request_error", "message": error}}) if error else (200, GOOD)
         return answer
     # Like the real ones: this GPT cannot stop thinking, and this Claude knows only its own way to do it.
-    openai = servers(reply("openai", lambda b: "reasoning_effort does not support 'none' with this model" if b.get("reasoning_effort") == "none" else ""))
+    openai = servers(reply("openai", lambda b: "Reasoning is mandatory for this endpoint and cannot be disabled." if b.get("reasoning_effort") == "none" else ""))
     claude = servers(reply("anthropic", lambda b: "thinking.type: disabled is not supported" if b.get("thinking") == {"type": "disabled"} else ""))
     cfg = Config.load(LOCAL | CLOUD | {
         "LOCAL_BASE_URL": servers(reply("local", lambda b: "")) + "/v1", "OPENAI_BASE_URL": openai + "/v1", "ANTHROPIC_BASE_URL": claude, "WRITER_LLM": "openai", "JUDGE_LLM": "anthropic",
