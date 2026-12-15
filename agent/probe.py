@@ -231,15 +231,27 @@ def probe_router(svc, routes):
     return [{"request": r["request"], "status": r["status"], "type": r["type"], "text": r["text"].strip()[:200]} for r in out]
 
 
+def probe_head(svc, routes):
+    """Go also answers HEAD on a GET route. Nobody sees that in the code, so we ask the service."""
+    out = []
+    for route in routes:
+        values = find_path_values(svc, routes, route)
+        if values is not None:
+            r = svc.call(fill(route["path"], values), method="HEAD")
+            out.append({"route": route["id"], "request": r["request"], "status": r["status"]})
+    return out
+
+
 def probe_all(binary, port_env, facts, specs, swagger):
     """Returns (problems by route, warnings, what was observed)."""
     problems, warnings, examples, cases = {}, [], {}, {}
     with Service(binary, port_env) as svc:
-        router = probe_router(svc, [r for r in facts["routes"] if r["method"] == "GET"])
+        gets = [r for r in facts["routes"] if r["method"] == "GET"]
+        router, head = probe_router(svc, gets), probe_head(svc, gets)
         for r in facts["routes"]:
             p, w, e, c = probe_route(svc, facts, r, specs[r["id"]], swagger)
             if p:
                 problems[r["id"]] = list(dict.fromkeys(p))
             warnings += w
             examples[r["id"]], cases[r["id"]] = e, c
-    return problems, warnings, {"examples": examples, "cases": cases, "router": router}
+    return problems, warnings, {"examples": examples, "cases": cases, "router": router, "head": head}

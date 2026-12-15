@@ -20,7 +20,7 @@ from .workspace import ToolError, copy_tree, insert_generated, sh, strip_generat
 
 MANIFEST = "docs/docagent.json"
 GO_ENV = {"GOFLAGS": "-buildvcs=false"}
-VERSIONS = [analyst.VERSION, writer.VERSION, "render-4"]
+VERSIONS = [analyst.VERSION, writer.VERSION, "render-5"]
 
 
 class StopRun(Exception):
@@ -432,7 +432,7 @@ class Machine:
         c, corpus, failing, removed = self.ctx, self.corpus(), {}, []
         for sid, blocks in c["sections"].items():
             src, must = self.context_for(sid)
-            check = lambda b: writer.check_blocks(sid, b, src, must, c["facts"], c["files"], c["observed"]["router"], corpus)
+            check = lambda b: writer.check_blocks(sid, b, src, must, c["facts"], c["files"], c["observed"], corpus)
             found = check(blocks)
             if found and c["attempts"].get("doc " + sid, 0) >= self.cfg.max_retries:
                 # Out of retries: better no statement than one we cannot verify.
@@ -459,7 +459,7 @@ class Machine:
         if is_route:
             route = next(r for r in c["facts"]["routes"] if r["id"] == sid)
             src = {k: writer.symbol_source(self.pristine, c["facts"], k) for k in route["slice"]}
-            claims, notes = analyst.claims(c["specs"][sid]), writer.observed_notes(c["observed"], [sid], router=False)
+            claims, notes = analyst.claims(c["specs"][sid]), writer.head_notes(c["observed"], [sid]) + writer.observed_notes(c["observed"], [sid], router=False)
         else:
             src, _ = self.context_for(sid)
             claims, notes = writer.claims(c["sections"][sid]), writer.notes_for(sid, c["observed"], c["facts"])
@@ -501,7 +501,7 @@ class Machine:
         docs, (title, desc) = self.repo / "docs", self.titles()
         for sid, blocks in c["sections"].items():
             extra = render.architecture_diagrams(facts) if sid == "architecture" else ""
-            (docs / writer.SECTIONS[sid]["file"]).write_text(render.section_md(sid, blocks, facts, extra))
+            (docs / writer.SECTIONS[sid]["file"]).write_text(render.section_md(sid, blocks, facts, extra) + (render.tests_md(facts, writer.codes_without_test(self.pristine, facts)) if sid == "changing-safely" else ""))
         (docs / "api.md").write_text(render.api_md(facts, c["specs"], c["observed"], title, swagger))
         (docs / "README.md").write_text(render.index_md(title, desc, facts, c["source_sha"]))
         manifest = json.dumps({"note": "Written by go-docs-agent so the next run can update only what changed.", "source_sha": c["source_sha"], "base_sha": c["base_sha"], "versions": VERSIONS,

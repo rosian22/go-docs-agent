@@ -80,20 +80,25 @@ After the last retry:
 - A statement in the docs that fails a check by code is removed and listed in the pull request.
 - A claim the judge still disputes is kept and listed in the pull request, for a person to decide.
 
+Two kinds of mistakes came back with every model we tried, so code now handles them:
+
+- **What the tests cover.** The models guessed, and the judge believed them. The writer no longer sees the test code and may not write about it. "Changing the service safely" ends with a list read from the test code: inputs, table cases and the conditions that fail the test. It also names error codes that no test file contains.
+- **Other HTTP methods.** "Anything but `GET` returns 405" looks right in the code, but Go also answers `HEAD` on a `GET` route. The agent now sends `HEAD` and gives the answer to the writer and the judge. A sentence that forgets `HEAD` goes back to the writer.
+
 ## What each step sees and does
 
 | Step | Sees | Produces | Tools |
 |---|---|---|---|
 | Clone the fork | Fork, original repo, last result | Working copy, list of new commits | git, go |
-| Extract facts | All Go code | `facts.json`: routes, params, error codes, JSON schemas, env vars, symbols | `gofacts` (our Go program) |
+| Extract facts | All Go code | `facts.json`: routes, params, error codes, JSON schemas, env vars, symbols, and what each Go test tries | `gofacts` (our Go program) |
 | Detect changes | Hash of the code behind each route and section | To-do list | none |
 | API analyst | One route: its facts and only the code it reaches | Summary, defaults, limits, allowed values, causes of errors | model |
 | Render annotations | Facts and specs | swag comments, `swagger.json`, `swagger.yaml` | swag, gofmt, `gofacts guard` |
-| Spec checks | Facts, specs, swagger, the running service | Problems per route, example answers, special cases such as an empty or wrong value | go, HTTP |
+| Spec checks | Facts, specs, swagger, the running service | Problems per route, example answers, special cases such as an empty or wrong value, and how each `GET` route answers `HEAD` | go, HTTP |
 | Doc writer | One section's brief, the code for it and the special cases | Short blocks of text, each citing code | model |
 | Doc checks | Blocks, cited code, facts | Problems per section | none |
 | Judge | Single sentences about one route or section, its code and the special cases, but not the citations | Supported or not, with the line that proves it. Where there is doubt, a second check with a quote and a reason | model |
-| Assemble docs | Blocks, facts, recorded answers | Markdown files | `gofacts` |
+| Assemble docs | Blocks, facts, recorded answers | Markdown files, with the list of real test cases | `gofacts` |
 | Final gates | Clean code and result | Pass or fail | go, `gofacts guard` |
 | Summarise the changes | Only on an update: the changed lines of the docs | Up to 6 points, for the pull request and the web page | model |
 | Commit and open PR | Result | Branch, patch, pull request | git, GitHub API |

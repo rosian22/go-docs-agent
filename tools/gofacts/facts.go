@@ -25,7 +25,7 @@ type Facts struct {
 	Symbols         map[string]Symbol `json:"symbols"`
 	Schemas         map[string]Schema `json:"schemas"`
 	Fields          []FieldFact       `json:"fields"`
-	Tests           []string          `json:"tests"`
+	Tests           []TestFact        `json:"tests"`
 }
 
 type PackageFact struct {
@@ -149,7 +149,7 @@ func Extract(root string) (*Facts, error) {
 	}
 	x := &extractor{root: root, fset: fset, pkgs: pkgs, local: map[*types.Package]bool{}, funcs: map[*types.Func]*fnInfo{},
 		write: map[*types.Func]*writer{}, assign: map[*types.Var][]assigned{},
-		facts: &Facts{Symbols: map[string]Symbol{}, Schemas: map[string]Schema{}, Routes: []Route{}, GlobalResponses: []Response{}, Middleware: []string{}, EnvVars: []EnvVar{}, Fields: []FieldFact{}, Tests: []string{}}}
+		facts: &Facts{Symbols: map[string]Symbol{}, Schemas: map[string]Schema{}, Routes: []Route{}, GlobalResponses: []Response{}, Middleware: []string{}, EnvVars: []EnvVar{}, Fields: []FieldFact{}, Tests: []TestFact{}}}
 	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].PkgPath < pkgs[j].PkgPath })
 	for _, p := range pkgs {
 		x.local[p.Types] = true
