@@ -7,7 +7,7 @@ flowchart TB
   you["You<br/>./docagent and a web browser"]
   original[("Original repo<br/>read only")]
   fork[("Your fork")]
-  llm["Language model server<br/>any OpenAI-compatible API"]
+  llm["Language model servers, local or cloud<br/>each role can use its own"]
   env["local.env<br/>connections, settings, secrets"]
 
   subgraph host["Docker host"]
@@ -121,6 +121,22 @@ Commits decide **whether** to work. Hashes decide **what** to redo, because a di
 3. The spec is compared with the facts, then with the running service.
 4. Every statement in the docs must cite code that exists. Its numbers and code names must appear there.
 
+## Which model a role uses
+
+```mermaid
+flowchart LR
+  analyst["Analyst"] --> a{"ANALYST_LLM<br/>or else LLM"}
+  writer["Writer<br/>and change summary"] --> w{"WRITER_LLM<br/>or else LLM"}
+  judge["Judge"] --> j{"JUDGE_LLM<br/>or else LLM"}
+  a & w & j --> local["local, the default<br/>LOCAL_BASE_URL, LOCAL_MODEL"]
+  a & w & j --> openai["openai<br/>OPENAI_API_KEY, OPENAI_MODEL"]
+  a & w & j --> anthropic["anthropic<br/>ANTHROPIC_API_KEY, ANTHROPIC_MODEL"]
+  classDef model fill:#EEEDFE,stroke:#534AB7,color:#26215C
+  class analyst,writer,judge model
+```
+
+`agent/config.py` resolves this once, when the agent starts. Every call then names its role, and `agent/llm.py` picks the server, key and model. Local servers and OpenAI speak the same API; Claude is called through Anthropic's SDK. If a model cannot stop thinking, the client falls back to its lowest setting.
+
 ## Code map
 
 | Path | Purpose |
@@ -134,7 +150,8 @@ Commits decide **whether** to work. Hashes decide **what** to redo, because a di
 | `agent/publish.py` | Commit, push and pull request, with the safety rules |
 | `agent/summary.py` | The short summary of what an update changed |
 | `agent/text.py` | Sentence splitting and quote matching |
-| `agent/llm.py` | Model client. Swap providers here |
+| `agent/config.py` | Settings from `local.env`, and which model each role uses |
+| `agent/llm.py` | Client for local servers, OpenAI and Anthropic |
 | `agent/ui.py`, `agent/ui.html` | The read-only web page |
 | `agent/work.py` | What each step is made of, for the web page |
 | `agent/report.py` | Status, `trace.jsonl`, `summary.md`, pull request text |

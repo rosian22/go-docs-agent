@@ -19,7 +19,7 @@ flowchart LR
 
 ## Start it
 
-You need Docker with Compose, and a language model behind an OpenAI-compatible API, such as LM Studio, Ollama or a cloud provider. Go and Python are in the container.
+You need Docker with Compose, and a language model: a local one through LM Studio, Ollama or vLLM, or a key for OpenAI or Anthropic. Go and Python are in the container.
 
 **1. Create your settings**
 
@@ -32,9 +32,11 @@ Set at least these in `local.env`:
 | Setting | Value |
 |---|---|
 | `TARGET_REPO` | Your fork, as `owner/name` |
-| `LLM_BASE_URL` | The model server, ending in `/v1` |
-| `LLM_MODEL` | The name exactly as the server lists it |
-| `LLM_CONTEXT_TOKENS` | The context length the model is loaded with. 32768 is safe, 16384 is enough for catalog-poc |
+| `LOCAL_BASE_URL` | The model server, ending in `/v1` |
+| `LOCAL_MODEL` | The name exactly as the server lists it |
+| `LOCAL_CONTEXT_TOKENS` | The context length the model is loaded with. 32768 is safe, 16384 is enough for catalog-poc |
+
+To use a cloud model instead, see [Choose the models](#choose-the-models).
 
 **2. Check the connections**
 
@@ -71,6 +73,48 @@ The page has no login. Keep `UI_BIND` on localhost or a private network.
 In the terminal, `./docagent watch` shows the same steps. `./docagent results` copies the trace, every prompt and answer, and the patch to `./results`. All commands: `./docagent help`.
 
 If the container, the machine or the model server goes down, the run continues at the step it was on. See [State machine and tracing](docs/state-and-tracing.md).
+
+## Choose the models
+
+The agent has three roles that use a model: the **analyst** describes each route, the **writer** writes the text and the **judge** checks it. Out of the box all three use your local model. You change this in `local.env`.
+
+**Switch everything with one word:**
+
+```sh
+LLM=local        # or openai, or anthropic
+```
+
+| Provider | What you fill in once |
+|---|---|
+| `local` (default) | `LOCAL_BASE_URL`, `LOCAL_MODEL`. LM Studio, Ollama or vLLM |
+| `openai` | `OPENAI_API_KEY`, and `OPENAI_MODEL` if you want another model |
+| `anthropic` | `ANTHROPIC_API_KEY`, and `ANTHROPIC_MODEL` if you want another model |
+
+**Give each role its own model.** An empty setting means "the same as `LLM`".
+
+| You want | Set |
+|---|---|
+| Only the judge in the cloud | `JUDGE_LLM=anthropic` |
+| Three providers | `ANALYST_LLM=local`, `WRITER_LLM=openai`, `JUDGE_LLM=anthropic` |
+| Three models on one server | `ANALYST_MODEL=...`, `WRITER_MODEL=...`, `JUDGE_MODEL=...` |
+| A second local server | `JUDGE_LLM=other`, and `OTHER_BASE_URL`, `OTHER_MODEL` |
+| More thinking for one role | `JUDGE_REASONING_EFFORT=low` |
+
+A setting of a role wins over the one of its provider: `JUDGE_MODEL`, then `OPENAI_MODEL`. If you switch providers, check that no `*_MODEL` of a role still names a model of the old one.
+
+Then load the settings and test every model with one small question:
+
+```sh
+./docagent up && ./docagent doctor
+```
+
+Good to know:
+
+- With a cloud model, your source code is sent to that provider and you pay for every call. A key alone sends nothing: `LLM` or a role must name the provider.
+- Set the `*_PRICE_INPUT` and `*_PRICE_OUTPUT` of your model to see the real cost of each run.
+- Thinking is off by default (`*_REASONING_EFFORT=none`). Some cloud models cannot stop thinking, and then the agent uses their lowest setting.
+- A key is only sent to its own server. Keys never appear in logs, and the service under test cannot see them.
+- Changing a model does not redo documentation that is up to date. Use `./docagent run --fresh` for that.
 
 ## Publish a pull request
 
@@ -113,8 +157,9 @@ In your fork:
 
 | Message | What to do |
 |---|---|
-| `LLM_MODEL=... is not on the server` | Copy a name from the list in the message |
-| `leaves too little of LLM_CONTEXT_TOKENS` | Load the model with a larger context and raise the setting |
+| `the model ... is not on the server` | Copy a name from the list in the message |
+| `missing in local.env: OPENAI_...` or `ANTHROPIC_...` | `LLM` or a role uses that provider, but its key or model is empty |
+| `leaves too little of LOCAL_CONTEXT_TOKENS` | Load the model with a larger context and raise the setting |
 | `waiting: cannot reach the LLM server` | Start the server. The run resumes by itself |
 | `the service did not open its port` | Set `SERVICE_PORT_ENV` to the variable your service reads |
 | `still fails after 2 retries` | `./docagent status` shows the failed checks. Try a stronger model or raise `MAX_RETRIES` |

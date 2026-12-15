@@ -97,15 +97,16 @@ class Machine:
         self.store.idle(self.run_id)
         self.store.event(self.run_id, self.step_id, kind, name, **kw)
 
-    def ask(self, name, system, user, schema, effort=None, limit=0):
+    def ask(self, role, name, system, user, schema, limit=0):
         """One model call, repeated if the answer is not usable JSON."""
-        if not self.ctx.get("model_checked"):
-            self.llm.check_model()
-            self.ctx["model_checked"] = True
+        model = self.cfg.models[role]
+        if (key := f"{model.provider} {model.name}") not in self.ctx.setdefault("models_checked", []):
+            self.llm.check_model(role)
+            self.ctx["models_checked"].append(key)
         for attempt in range(self.cfg.max_retries + 1):
-            self.trace("begin", name, command=f"waiting for {self.cfg.llm_model}, try {attempt + 1}")
+            self.trace("begin", name, command=f"waiting for {model.name}, try {attempt + 1}")
             try:
-                answer, usage = self.llm.ask(system, user, schema, name, self.cfg.llm_reasoning_effort if effort is None else effort, limit)
+                answer, usage = self.llm.ask(system, user, schema, name, role, limit)
                 error = None
             except LLMBadOutput as e:
                 answer, usage, error = getattr(e, "text", ""), dict(e.usage), str(e)
@@ -335,7 +336,7 @@ class Machine:
         rid = c["todo_routes"][0]
         route = next(r for r in c["facts"]["routes"] if r["id"] == rid)
         feedback = c["feedback"].pop(rid, None)
-        spec = self.ask("analyst", analyst.SYSTEM, analyst.prompt(route, c["facts"], self.route_source(route), feedback, c["specs"].get(rid) or c["old_specs"].get(rid), c["diff"]), analyst.schema(route), limit=3000)
+        spec = self.ask("analyst", "analyst", analyst.SYSTEM, analyst.prompt(route, c["facts"], self.route_source(route), feedback, c["specs"].get(rid) or c["old_specs"].get(rid), c["diff"]), analyst.schema(route), limit=3000)
         c["specs"][rid] = spec
         c["todo_routes"].pop(0)
         if rid not in c["to_judge"]:
@@ -409,11 +410,11 @@ class Machine:
         notes, feedback, old = writer.notes_for(sid, c["observed"], c["facts"]), c["feedback"].pop(sid, None), c["sections"].get(sid)
         updating = sid in c["updating"]
         if old:
-            fix = self.ask(f"writer-{sid}", writer.WRITE_SYSTEM, writer.fix_prompt(sid, src, must, notes, old, feedback or [], updating and not feedback, c["diff"]), writer.fix_schema(src, len(old), writer.named_blocks(feedback or [])), limit=3000)
+            fix = self.ask("writer", f"writer-{sid}", writer.WRITE_SYSTEM, writer.fix_prompt(sid, src, must, notes, old, feedback or [], updating and not feedback, c["diff"]), writer.fix_schema(src, len(old), writer.named_blocks(feedback or [])), limit=3000)
             c["sections"][sid] = writer.tidy(writer.apply_fix(old, fix))
             summary = f"{sid}: {len(fix['replace'])} replaced, {len(fix['add'])} added, {len(fix['delete'])} deleted"
         else:
-            c["sections"][sid] = self.ask(f"writer-{sid}", writer.WRITE_SYSTEM, writer.write_prompt(sid, src, must, notes), writer.write_schema(src), limit=4500)["blocks"]
+            c["sections"][sid] = self.ask("writer", f"writer-{sid}", writer.WRITE_SYSTEM, writer.write_prompt(sid, src, must, notes), writer.write_schema(src), limit=4500)["blocks"]
             c["sections"][sid] = writer.tidy(c["sections"][sid])
             summary = f"{sid}: {len(c['sections'][sid])} blocks"
         c["updating"] = [s for s in c["updating"] if s != sid]
@@ -474,7 +475,7 @@ class Machine:
             self.trace("check", "verdicts", verdicts=[], already_confirmed=total)
             return self.after_judge(), f"{sid}: nothing new to judge, {total} claims were confirmed before"
         name = "judge-" + ("api" if is_route else sid)
-        verdicts = writer.judge(lambda full, *prompt: self.ask(name if full else "first-" + name, *prompt, effort=self.cfg.judge_reasoning_effort, limit=400 + len(claims) * (200 if full else 100)), src, claims, notes)
+        verdicts = writer.judge(lambda full, *prompt: self.ask("judge", name if full else "first-" + name, *prompt, limit=400 + len(claims) * (200 if full else 100)), src, claims, notes)
         bad, unproven = [v for v in verdicts if v["verdict"] == "disputed"], [v for v in verdicts if v["verdict"] == "not proven"]
         self.trace("check", "verdicts", ok=not bad, verdicts=verdicts, already_confirmed=total - len(claims))
         c["confirmed"][sid] = sorted(known | {key_of(x) for x, v in zip(claims, verdicts) if v["verdict"] == "confirmed"})
@@ -523,13 +524,13 @@ class Machine:
     def doc_changes(self) -> str:
         c = self.ctx
         return summary.changed_lines(summary.doc_lines(c["previous"].get("specs"), c["previous"].get("sections")), summary.doc_lines(c["specs"], c["sections"]),
-                                     room=self.cfg.llm_context_tokens * 3 // 2)
+                                     room=self.cfg.writer.context_tokens * 3 // 2)
 
     def do_summarise(self):
         """Nice to have, so a bad answer never stops a run that passed every check."""
         changes = self.doc_changes()
         try:
-            answer = self.ask("summary", summary.SYSTEM, summary.prompt(self.ctx["commits"], changes), summary.SCHEMA, limit=summary.LIMIT)
+            answer = self.ask("writer", "summary", summary.SYSTEM, summary.prompt(self.ctx["commits"], changes), summary.SCHEMA, limit=summary.LIMIT)
         except StopRun as e:
             return "publish", f"no summary: {e}"
         points, dropped = summary.clean(answer["points"], changes)

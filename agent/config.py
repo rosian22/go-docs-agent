@@ -1,5 +1,6 @@
 """All settings come from environment variables, which Docker loads from local.env."""
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -10,6 +11,54 @@ class ConfigError(Exception):
 
 def _bool(v: str) -> bool:
     return v.strip().lower() in ("1", "true", "yes", "on")
+
+
+ROLES = ("analyst", "writer", "judge")
+# Cloud providers that only need a key and a model name in local.env.
+CLOUD = {"openai": "https://api.openai.com/v1", "anthropic": "https://api.anthropic.com"}
+
+
+@dataclass(frozen=True)
+class Model:
+    """Where one role sends its calls."""
+    provider: str               # the name used in local.env: local, openai, anthropic or your own
+    base_url: str
+    name: str
+    api_key: str
+    strict: bool                # stop if the server does not list the model
+    effort: str                 # thinking: none (or as little as the model allows), low, medium, high, or empty for the server's default
+    context_tokens: int
+    max_output_tokens: int
+    temperature: float          # None: not sent, for models that refuse it
+    timeout_seconds: int
+    price_input: float          # what the calls really cost, per 1M tokens
+    price_output: float
+
+
+def load_model(get, role) -> Model:
+    """A setting of the role wins over the setting of its provider: JUDGE_MODEL, then OPENAI_MODEL.
+
+    LLM_BASE_URL, LLM_MODEL and so on are the older names of the LOCAL_ settings and still work."""
+    role = role.upper()
+    provider = (get(role + "_LLM") or get("LLM", "local")).lower()
+    if not re.fullmatch(r"[a-z][a-z0-9_]*", provider) or provider in ROLES:
+        raise ConfigError(f"{role}_LLM or LLM in local.env must be local, openai, anthropic or your own provider name, not '{provider}'")
+    local, prefix = provider == "local", provider.upper()
+
+    def pick(key, default="", shared=False):
+        return get(f"{role}_{key}") or get(f"{prefix}_{key}") or (get("LLM_" + key) if local or shared else "") or default
+
+    base_url = pick("BASE_URL", CLOUD.get(provider, ""))
+    # A key belongs to one server. If the role has its own server, it needs its own key.
+    key = get(role + "_API_KEY") if get(role + "_BASE_URL") else pick("API_KEY")
+    if missing := [k for k, v in (("BASE_URL", base_url), ("MODEL", pick("MODEL")), ("API_KEY", key or provider not in CLOUD)) if not v]:
+        raise ConfigError(f"missing in local.env: {', '.join(prefix + '_' + k for k in missing)}. The {role.lower()} uses the provider '{provider}' (see local.env.example)")
+    temperature = pick("TEMPERATURE", "0.1" if local else "none")
+    return Model(provider=provider, base_url=base_url.rstrip("/"), name=pick("MODEL"), api_key=key,
+                 strict=_bool(pick("STRICT_MODEL", "true" if local else "false")), effort=pick("REASONING_EFFORT").lower(),
+                 context_tokens=int(pick("CONTEXT_TOKENS", "32768" if local else "128000")), max_output_tokens=int(pick("MAX_OUTPUT_TOKENS", "12000", shared=True)),
+                 temperature=None if temperature.lower() == "none" else float(temperature), timeout_seconds=int(pick("TIMEOUT_SECONDS", "900", shared=True)),
+                 price_input=float(pick("PRICE_INPUT", "0")), price_output=float(pick("PRICE_OUTPUT", "0")))
 
 
 @dataclass(frozen=True)
@@ -24,18 +73,10 @@ class Config:
     github_token: str
     git_author_name: str
     git_author_email: str
-    llm_base_url: str
-    llm_model: str
-    llm_api_key: str
-    llm_strict_model: bool
-    llm_reasoning_effort: str   # for the analyst and the writer
-    judge_reasoning_effort: str
-    llm_context_tokens: int
-    llm_max_output_tokens: int
-    llm_temperature: float
-    llm_timeout_seconds: int
-    price_input: float          # what the calls really cost, per 1M tokens
-    price_output: float
+    analyst: Model
+    writer: Model               # also writes the summary of the changes
+    judge: Model
+    api_keys: tuple             # every key in local.env, so that none reaches a log
     reference_name: str         # what the same tokens would cost elsewhere
     reference_input: float
     reference_output: float
@@ -45,7 +86,17 @@ class Config:
 
     @property
     def secrets(self) -> tuple:
-        return tuple(s for s in (self.github_token, self.llm_api_key) if s)
+        return tuple(s for s in (self.github_token, *self.api_keys) if s)
+
+    @property
+    def models(self) -> dict:
+        return {r: getattr(self, r) for r in ROLES}
+
+    @property
+    def models_text(self) -> str:
+        """One name if every role uses the same model."""
+        names = {r: m.name for r, m in self.models.items()}
+        return self.writer.name if len({(m.base_url, m.name) for m in self.models.values()}) == 1 else ", ".join(f"{r}: {n}" for r, n in names.items())
 
     @staticmethod
     def url(repo) -> str:
@@ -63,9 +114,8 @@ class Config:
     def load(env=None) -> "Config":
         env = os.environ if env is None else env
         get = lambda k, d="": (env.get(k) or d).strip()
-        missing = [k for k in ("TARGET_REPO", "LLM_BASE_URL", "LLM_MODEL") if not get(k)]
-        if missing:
-            raise ConfigError(f"missing in local.env: {', '.join(missing)} (see local.env.example)")
+        if not get("TARGET_REPO"):
+            raise ConfigError("missing in local.env: TARGET_REPO (see local.env.example)")
         source, target = get("SOURCE_REPO"), get("TARGET_REPO")
         protected = {r.strip().lower() for r in get("PROTECTED_REPOS").split(",") if r.strip()}
         if source and source.lower() != target.lower():
@@ -77,11 +127,7 @@ class Config:
                 service_port_env=get("SERVICE_PORT_ENV", "PORT"), publish=_bool(get("PUBLISH", "false")),
                 github_token=get("GITHUB_TOKEN"), git_author_name=get("GIT_AUTHOR_NAME", "go-docs-agent"),
                 git_author_email=get("GIT_AUTHOR_EMAIL", "go-docs-agent@users.noreply.github.com"),
-                llm_base_url=get("LLM_BASE_URL").rstrip("/"), llm_model=get("LLM_MODEL"), llm_api_key=get("LLM_API_KEY"),
-                llm_strict_model=_bool(get("LLM_STRICT_MODEL", "true")), llm_reasoning_effort=get("LLM_REASONING_EFFORT"), judge_reasoning_effort=get("JUDGE_REASONING_EFFORT"),
-                llm_context_tokens=int(get("LLM_CONTEXT_TOKENS", "32768")), llm_max_output_tokens=int(get("LLM_MAX_OUTPUT_TOKENS", "12000")),
-                llm_temperature=float(get("LLM_TEMPERATURE", "0.1")), llm_timeout_seconds=int(get("LLM_TIMEOUT_SECONDS", "900")),
-                price_input=float(get("LLM_PRICE_INPUT", "0")), price_output=float(get("LLM_PRICE_OUTPUT", "0")),
+                **{r: load_model(get, r) for r in ROLES}, api_keys=tuple(sorted({v.strip() for k, v in env.items() if k.endswith("_API_KEY") and v.strip()})),
                 reference_name=get("REFERENCE_PRICE_NAME", "cloud model"), reference_input=float(get("REFERENCE_PRICE_INPUT", "0")),
                 reference_output=float(get("REFERENCE_PRICE_OUTPUT", "0")), max_retries=int(get("MAX_RETRIES", "2")),
                 resume_delay_seconds=int(get("RESUME_DELAY_SECONDS", "60")), data_dir=Path(get("DATA_DIR", "/data")))

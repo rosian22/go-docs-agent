@@ -16,7 +16,7 @@ class ToolError(Exception):
 def sh(trace, args, cwd=None, env=None, timeout=600, check=True, name=None) -> str:
     start, label = time.time(), name or " ".join(args[:3])
     # The service and its tests run from here, so they must not see our secrets.
-    full = {k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "LLM_API_KEY")} | (env or {})
+    full = {k: v for k, v in os.environ.items() if not k.endswith(("_TOKEN", "_API_KEY"))} | (env or {})
     trace("begin", label, command=" ".join(args))
     try:
         p = subprocess.run(args, cwd=cwd, env=full, timeout=timeout, capture_output=True, text=True)

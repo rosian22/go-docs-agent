@@ -91,7 +91,7 @@ def main():
     cfg = Config.load()
     print("| thinking | false claims caught | true claims accepted | seconds | tokens out |\n|---|---|---|---|---|")
     misses = []
-    for effort in sys.argv[2:] or [cfg.judge_reasoning_effort]:
+    for effort in sys.argv[2:] or [cfg.judge.effort or "default"]:
         caught = accepted = secs = out = 0
         for src, part in groups:
             blocks = [{"text": t, "block": n} for n, (t, _) in enumerate(part)]
@@ -99,7 +99,7 @@ def main():
                 used = []
 
                 def ask(full, *prompt):
-                    a, u = LLM(dataclasses.replace(cfg, llm_max_output_tokens=14000)).ask(*prompt, "judge", effort if effort != "default" else "")
+                    a, u = LLM(dataclasses.replace(cfg, judge=dataclasses.replace(cfg.judge, max_output_tokens=14000, effort=effort if effort != "default" else ""))).ask(*prompt, "judge", "judge")
                     used.append(u)
                     return a
                 verdicts = writer.judge(ask, src, blocks, writer.complete_lists(facts).strip())

@@ -10,7 +10,7 @@ import pytest
 
 from agent import analyst, machine, publish, report, text, ui, writer
 from agent.config import Config, ConfigError
-from agent.llm import LLMBadOutput, LLMUnavailable
+from agent.llm import LLMBadOutput, LLMMisconfigured, LLMUnavailable
 from agent.machine import Machine
 from agent.store import Store
 from agent.work import progress
@@ -525,6 +525,172 @@ def test_secrets_never_reach_the_trace(tmp_path):
     store.db.close()
     raw = "".join(str(tuple(r)) for t in ("runs", "steps", "events") for r in sqlite3.connect(tmp_path / "a.db").execute(f"SELECT * FROM {t}"))
     assert "s3cret" not in raw and "[secret]" in raw
+
+
+LOCAL = {"TARGET_REPO": "me/fork", "LOCAL_BASE_URL": "http://local/v1", "LOCAL_MODEL": "small", "LOCAL_REASONING_EFFORT": "none"}
+CLOUD = {"OPENAI_API_KEY": "openai-key", "OPENAI_MODEL": "gpt", "ANTHROPIC_API_KEY": "claude-key", "ANTHROPIC_MODEL": "claude"}
+
+
+def where(env):
+    return {r: (m.provider, m.name) for r, m in Config.load(env).models.items()}
+
+
+def test_one_word_switches_every_role():
+    assert set(where(LOCAL | CLOUD).values()) == {("local", "small")}  # filled in keys alone never send anything to a cloud
+    assert set(where(LOCAL | CLOUD | {"LLM": "openai"}).values()) == {("openai", "gpt")}
+    assert set(where(LOCAL | CLOUD | {"LLM": "anthropic"}).values()) == {("anthropic", "claude")}
+
+
+def test_every_role_can_have_its_own_model():
+    env = LOCAL | CLOUD | {"JUDGE_LLM": "anthropic", "WRITER_MODEL": "medium", "OTHER_BASE_URL": "http://other/v1", "OTHER_MODEL": "third"}
+    assert where(env) == {"analyst": ("local", "small"), "writer": ("local", "medium"), "judge": ("anthropic", "claude")}
+    assert where(env | {"ANALYST_LLM": "other", "WRITER_LLM": "openai", "WRITER_MODEL": ""}) == {"analyst": ("other", "third"), "writer": ("openai", "gpt"), "judge": ("anthropic", "claude")}
+    cfg = Config.load(env | {"JUDGE_REASONING_EFFORT": "low"})
+    assert (cfg.writer.effort, cfg.judge.effort) == ("none", "low")
+    assert cfg.models_text == "analyst: small, writer: medium, judge: claude" and Config.load(LOCAL).models_text == "small"
+
+
+def test_a_key_only_goes_to_its_own_server():
+    env = LOCAL | CLOUD | {"JUDGE_LLM": "openai", "LOCAL_API_KEY": "local-key"}
+    cfg = Config.load(env)
+    assert (cfg.writer.api_key, cfg.judge.api_key) == ("local-key", "openai-key")
+    assert {"local-key", "openai-key", "claude-key"} <= set(cfg.secrets)
+    assert Config.load(env | {"WRITER_BASE_URL": "http://elsewhere/v1"}).writer.api_key == ""
+    with pytest.raises(ConfigError, match="API_KEY"):
+        Config.load(env | {"JUDGE_BASE_URL": "http://elsewhere/v1"})
+
+
+@pytest.mark.parametrize("env, says", [
+    ({"LLM": "openai"}, "OPENAI_MODEL, OPENAI_API_KEY"),
+    ({**CLOUD, "JUDGE_LLM": "anthropic", "ANTHROPIC_API_KEY": ""}, "ANTHROPIC_API_KEY. The judge"),
+    ({"JUDGE_LLM": "gpt 9"}, "JUDGE_LLM"),
+    ({"LOCAL_MODEL": ""}, "LOCAL_MODEL"),
+])
+def test_incomplete_model_settings_name_what_is_missing(env, says):
+    with pytest.raises(ConfigError, match=says):
+        Config.load(LOCAL | env)
+
+
+def test_the_older_setting_names_still_work():
+    old = {"TARGET_REPO": "me/fork", "LLM_BASE_URL": "http://x", "LLM_MODEL": "m", "LLM_CONTEXT_TOKENS": "16384", "LLM_TEMPERATURE": "0.2", "JUDGE_REASONING_EFFORT": "low"}
+    cfg = Config.load(old)
+    assert cfg.models_text == "m" and cfg.writer.context_tokens == 16384 and cfg.judge.effort == "low" and cfg.judge.temperature == 0.2
+    with pytest.raises(ConfigError):  # they mean the local server, so a cloud must not fall back to them
+        Config.load(old | {"LLM": "openai"})
+
+
+@pytest.fixture
+def servers():
+    """Real HTTP servers with the API of OpenAI and of Anthropic. reply(path, body) returns (status, answer)."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    running = []
+
+    def start(reply):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                status, answer = reply(body, self.headers)
+                if status == 200 and "system" in body:  # Anthropic, as a stream
+                    kind, use = "text/event-stream", {"input_tokens": 600_000, "cache_read_input_tokens": 400_000, "output_tokens": 0, "output_tokens_details": {"thinking_tokens": 0}}
+                    message = {"id": "m", "type": "message", "role": "assistant", "model": body["model"], "content": [], "stop_reason": None, "stop_sequence": None, "usage": use}
+                    events = [{"type": "message_start", "message": message}, {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                              {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": answer["text"]}}, {"type": "content_block_stop", "index": 0},
+                              {"type": "message_delta", "delta": {"stop_reason": answer.get("stop", "end_turn"), "stop_sequence": None}, "usage": use}, {"type": "message_stop"}]
+                    data = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+                else:
+                    if status == 200:
+                        answer = {"model": body["model"], "choices": [{"message": {"content": answer["text"]}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1_000_000, "completion_tokens": 0}}
+                    kind, data = "application/json", json.dumps(answer)
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.end_headers()
+                self.wfile.write(data.encode())
+        s = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        running.append(s)
+        return f"http://127.0.0.1:{s.server_port}"
+    yield start
+    for s in running:
+        s.shutdown()
+
+
+YES = {"type": "object", "properties": {"ok": {"type": "boolean"}, "n": {"type": "integer", "minimum": 1}, "code": {"enum": ["a", None]}}, "required": ["ok", "n", "code"], "additionalProperties": False}
+GOOD = {"text": '{"ok": true, "n": 1, "code": null}'}
+
+
+def test_each_role_calls_its_own_provider(servers):
+    from agent.llm import LLM
+    seen = {"local": [], "openai": [], "anthropic": []}
+
+    def reply(name, refuse):
+        def answer(body, headers):
+            error = refuse(body)
+            seen[name].append((body, headers, error))
+            return (400, {"type": "error", "error": {"type": "invalid_request_error", "message": error}}) if error else (200, GOOD)
+        return answer
+    # Like the real ones: this GPT cannot stop thinking, and this Claude knows only its own way to do it.
+    openai = servers(reply("openai", lambda b: "reasoning_effort does not support 'none' with this model" if b.get("reasoning_effort") == "none" else ""))
+    claude = servers(reply("anthropic", lambda b: "thinking.type: disabled is not supported" if b.get("thinking") == {"type": "disabled"} else ""))
+    cfg = Config.load(LOCAL | CLOUD | {
+        "LOCAL_BASE_URL": servers(reply("local", lambda b: "")) + "/v1", "OPENAI_BASE_URL": openai + "/v1", "ANTHROPIC_BASE_URL": claude, "WRITER_LLM": "openai", "JUDGE_LLM": "anthropic",
+        "OPENAI_PRICE_INPUT": "2", "ANTHROPIC_PRICE_INPUT": "4", "OPENAI_REASONING_EFFORT": "none", "ANTHROPIC_REASONING_EFFORT": "none"})
+    llm = LLM(cfg)
+    got = {role: [llm.ask("rules", "question", YES, "x", role, 300) for _ in range(2)][1] for role in cfg.models}
+    assert all(a == {"ok": True, "n": 1, "code": None} for a, _ in got.values())
+    assert {r: (u["provider"], u["cost"], u["tokens_in"]) for r, (_, u) in got.items()} == {"analyst": ("local", 0, 1_000_000), "writer": ("openai", 2, 1_000_000), "judge": ("anthropic", 4, 1_000_000)}
+    assert {k: len(v) for k, v in seen.items()} == {"local": 2, "openai": 3, "anthropic": 3}  # refused once, then remembered
+
+    body, headers, _ = seen["local"][-1]
+    assert (headers.get("Authorization"), body["max_tokens"], body["temperature"], body["reasoning_effort"]) == (None, 300, 0.1, "none")
+    assert body["response_format"]["json_schema"]["schema"] == YES
+    body, headers, _ = seen["openai"][-1]
+    assert (headers["Authorization"], body["reasoning_effort"], body["max_completion_tokens"]) == ("Bearer openai-key", "low", 12000)  # it thinks, so the short limit must not apply
+    assert "temperature" not in body and "max_tokens" not in body
+    assert body["response_format"]["json_schema"]["schema"]["properties"]["code"]["type"] == ["null", "string"]
+    body, headers, _ = seen["anthropic"][-1]
+    assert (headers["Authorization"], body["thinking"], body["max_tokens"], body["system"]) == ("Bearer claude-key", {"type": "between_tools"}, 300, "rules")
+    assert "minimum" not in body["output_config"]["format"]["schema"]["properties"]["n"] and "temperature" not in body
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+@pytest.mark.parametrize("status, text, kind", [
+    (401, "invalid key", LLMMisconfigured), (404, "model not found", LLMMisconfigured), (400, "bad payload", LLMMisconfigured), (400, "your credit balance is too low", LLMMisconfigured),
+    (429, "insufficient_quota", LLMMisconfigured), (429, "slow down", LLMUnavailable), (503, "overloaded", LLMUnavailable)])
+def test_the_run_waits_only_when_waiting_helps(servers, monkeypatch, provider, status, text, kind):
+    from agent.llm import LLM
+    monkeypatch.setattr("anthropic._base_client.BaseClient._calculate_retry_timeout", lambda *a, **k: 0)
+    url = servers(lambda body, headers: (status, {"type": "error", "error": {"type": "x", "message": text}}))
+    cfg = Config.load(LOCAL | CLOUD | {"LLM": provider, provider.upper() + "_BASE_URL": url})
+    with pytest.raises(kind) as e:
+        LLM(cfg).ask("s", "u", YES, "x", "judge")
+    assert text in str(e.value) and "key" not in str(e.value).replace("invalid key", "")
+
+
+@pytest.mark.parametrize("stop, says", [("refusal", "refused"), ("max_tokens", "cut off")])
+def test_an_unusable_claude_answer_is_tried_again(servers, stop, says):
+    from agent.llm import LLM
+    cfg = Config.load(LOCAL | CLOUD | {"LLM": "anthropic", "ANTHROPIC_BASE_URL": servers(lambda body, headers: (200, {"text": "{", "stop": stop}))})
+    with pytest.raises(LLMBadOutput, match=says) as e:
+        LLM(cfg).ask("s", "u", YES, "x")
+    assert e.value.usage["provider"] == "anthropic"
+
+
+def test_calls_use_the_right_role(bench):
+    bench.llm.doubt = True
+    assert bench.run()[1] == "done"
+    for name, role in bench.llm.roles:
+        assert role == ("judge" if "judge" in name else "analyst" if name == "analyst" else "writer"), name
+
+
+def test_the_service_under_test_sees_no_keys(monkeypatch):
+    from agent.workspace import sh
+    for k in ("GITHUB_TOKEN", "LLM_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "JUDGE_API_KEY"):
+        monkeypatch.setenv(k, "s3cret")
+    assert "s3cret" not in sh(lambda *a, **k: None, ["env"])
 
 
 BASE = {"LLM_BASE_URL": "http://x", "LLM_MODEL": "m", "TARGET_REPO": "me/fork", "PROTECTED_REPOS": "Them/Original", "GITHUB_TOKEN": "t", "PUBLISH": "true"}

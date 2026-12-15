@@ -10,7 +10,7 @@ Totals at the top. After an update, they are followed by a short summary of what
 
 ## Input and output of the model
 
-Every step that uses the model lists its calls. Each call has three parts you can open:
+Every step that uses the model lists its calls, with the model that answered. Each call has three parts you can open:
 
 - **Input:** the instructions and the full prompt.
 - **Output:** the exact response.

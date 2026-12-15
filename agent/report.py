@@ -86,10 +86,11 @@ def pr_body(store, run_id, ctx, cfg):
     if ctx.get("change_summary"):
         out.insert(2, "## What changed in the documentation\n\n" + "\n".join(f"- {p}" for p in ctx["change_summary"]) + "\n\nWritten by the model from the changed lines.")
     if ctx["judge"]:
-        out.append(f"The same model wrote and judged the prose, so treat this as a hint, not proof. It confirmed {claims - len(disputed) - len(unproven)} of {claims} statements.")
+        same = cfg.judge.name == cfg.writer.name
+        out.append(f"{'The same model wrote and judged the prose' if same else f'{cfg.writer.name} wrote the prose and {cfg.judge.name} judged it'}, so treat this as a hint, not proof. It confirmed {claims - len(disputed) - len(unproven)} of {claims} statements.")
     items = [f"- Disputed, in {s}: {b['text']}\n  - {b['reason']}" for s, b in disputed] + [f"- Not confirmed, in {s}: {b['text']}" for s, b in unproven]
     items += [f"- Removed from {r['section']}, could not be verified: {r['text']}\n  - {r['reason']}" for r in ctx.get("removed", [])]
     items += [f"- {w}" for w in ctx.get("spec_warnings", [])]
     out.append("\n".join(items) if items else "No open points.")
-    out.append(f"{t['llm_calls']} model calls to {cfg.llm_model}, {t['retries']} retries, {t['tokens_in']:,} tokens in and {t['tokens_out']:,} out.")
+    out.append(f"{t['llm_calls']} model calls ({cfg.models_text}), {t['retries']} retries, {t['tokens_in']:,} tokens in and {t['tokens_out']:,} out.")
     return "\n\n".join(out)

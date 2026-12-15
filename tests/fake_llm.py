@@ -19,14 +19,16 @@ LIST = {"summary": "List items", "description": "Returns every item.", "params":
 class FakeLLM:
     def __init__(self):
         self.calls = []
+        self.roles = set()
         self.doubt = False   # the quick check doubts everything, so the full check runs
         self.override = {}   # call name -> list of answers or exceptions, used first
 
-    def check_model(self):
+    def check_model(self, role):
         pass
 
-    def ask(self, system, user, schema, name, effort="", limit=0):
+    def ask(self, system, user, schema, name, role="writer", limit=0):
         self.calls.append(name)
+        self.roles.add((name, role))
         usage = {"duration": 0.01, "tokens_in": 100, "tokens_out": 10, "tokens_reasoning": 0, "cost": 0.0, "reference_cost": 0.001, "served_by": "fake", "finish": "stop"}
         queue = self.override.get(name)
         if queue:

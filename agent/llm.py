@@ -1,9 +1,12 @@
-"""Client for any OpenAI-compatible server (LM Studio, Ollama, vLLM, a cloud API).
+"""Client for local servers (LM Studio, Ollama, vLLM), OpenAI and Anthropic.
+
+Local servers and OpenAI speak the same API. Claude has its own, through Anthropic's SDK.
 
 Every answer must be JSON that fits a schema. The server is asked to enforce the
 schema while generating, and we validate again here because not every server does.
 """
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -24,64 +27,103 @@ class LLMMisconfigured(Exception):
 
 
 class LLM:
+    """Every call names its role, and the role decides server, key and model."""
+
     def __init__(self, cfg):
         self.cfg = cfg
+        self.accepted = {}  # (server, model, wanted effort) -> which way to limit thinking it accepts
 
-    def _request(self, path, body=None, timeout=30):
+    def _request(self, m, path, body=None, timeout=30):
         headers = {"Content-Type": "application/json", "User-Agent": "go-docs-agent"}
-        if self.cfg.llm_api_key:
-            headers["Authorization"] = f"Bearer {self.cfg.llm_api_key}"
-        req = urllib.request.Request(self.cfg.llm_base_url + path, json.dumps(body).encode() if body else None, headers)
+        if m.api_key:
+            headers["Authorization"] = f"Bearer {m.api_key}"
+        req = urllib.request.Request(m.base_url + path, json.dumps(body).encode() if body else None, headers)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
-            text = e.read().decode(errors="replace")[:600]
-            if e.code in (408, 409, 425, 429) or e.code >= 500 or "load" in text.lower():
-                raise LLMUnavailable(f"HTTP {e.code} from the LLM server: {text}") from e
-            raise LLMMisconfigured(f"HTTP {e.code} from the LLM server: {text}") from e
+            raise _http_error(e.code, e.read().decode(errors="replace")[:600]) from e
         except (OSError, json.JSONDecodeError) as e:
             raise LLMUnavailable(f"cannot reach the LLM server: {e}") from e
 
-    def models(self) -> list:
-        return [m["id"] for m in self._request("/models").get("data", [])]
+    def models(self, role) -> list:
+        return [m["id"] for m in self._request(self.cfg.models[role], "/models").get("data", [])]
 
-    def check_model(self):
+    def check_model(self, role):
         """Some servers silently answer with another model when the name is unknown."""
-        names = self.models()
-        if self.cfg.llm_strict_model and self.cfg.llm_model not in names:
-            raise LLMMisconfigured(f"LLM_MODEL={self.cfg.llm_model} is not on the server. Available: {', '.join(names)}")
+        m = self.cfg.models[role]
+        if m.strict and m.name not in (names := self.models(role)):
+            raise LLMMisconfigured(f"the model {m.name} of the {role} is not on the server '{m.provider}'. Available: {', '.join(names)}")
 
-    def ask(self, system: str, user: str, schema: dict, name: str, effort: str = "", limit: int = 0):
+    def _openai(self, m, system, user, schema, name, effort, room):
+        new_names = m.provider == "openai"
+        body = {"model": m.name, "max_completion_tokens" if new_names else "max_tokens": room,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                "response_format": {"type": "json_schema", "json_schema": {"name": re.sub(r"[^\w-]", "_", name)[:64], "strict": True, "schema": _with_types(schema) if new_names else schema}}}
+        if m.temperature is not None:
+            body["temperature"] = m.temperature
+        if effort:
+            body["reasoning_effort"] = effort
+        r = self._request(m, "/chat/completions", body, timeout=m.timeout_seconds)
+        u, choice = r.get("usage") or {}, (r.get("choices") or [{}])[0]
+        message = choice.get("message") or {}
+        finish = "refusal" if message.get("refusal") else choice.get("finish_reason")
+        return message.get("content") or message.get("refusal") or "", {
+            "tokens_in": u.get("prompt_tokens", 0), "tokens_out": u.get("completion_tokens", 0), "tokens_reasoning": (u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0,
+            "served_by": r.get("model", ""), "finish": finish}
+
+    def _anthropic(self, m, system, user, schema, name, effort, room):
+        import anthropic  # only needed, and only loaded, when a role uses Claude
+        output = {"format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)}}  # moves limits that the API does not enforce into the descriptions
+        args = {"thinking": {"type": effort}} if effort in ("disabled", "between_tools") else {}
+        if effort and not args:
+            output["effort"] = effort
+        try:
+            client = anthropic.Anthropic(api_key=m.api_key, base_url=m.base_url, timeout=m.timeout_seconds)
+            with client.messages.stream(model=m.name, max_tokens=room, system=system, messages=[{"role": "user", "content": user}], output_config=output, **args) as stream:
+                r = stream.get_final_message()
+        except anthropic.APIConnectionError as e:
+            raise LLMUnavailable(f"cannot reach the LLM server: {e}") from e
+        except anthropic.APIStatusError as e:
+            raise _http_error(e.status_code, str(e)) from e
+        u = r.usage
+        return "".join(b.text for b in r.content if b.type == "text"), {
+            "tokens_in": u.input_tokens + (u.cache_creation_input_tokens or 0) + (u.cache_read_input_tokens or 0), "tokens_out": u.output_tokens,
+            "tokens_reasoning": u.output_tokens_details.thinking_tokens if u.output_tokens_details else 0,
+            "served_by": r.model, "finish": "length" if r.stop_reason in ("max_tokens", "model_context_window_exceeded") else r.stop_reason}
+
+    def ask(self, system: str, user: str, schema: dict, name: str, role: str = "writer", limit: int = 0):
         """Returns (answer, usage). usage is also attached to LLMBadOutput as .usage.
 
         limit is the longest sensible answer in tokens. Without it, a model that starts to repeat itself runs for minutes."""
-        c = self.cfg
+        c, m = self.cfg, self.cfg.models[role]
         estimate = (len(system) + len(user)) // 3
-        room = min(c.llm_max_output_tokens, c.llm_context_tokens - estimate)
+        room = min(m.max_output_tokens, m.context_tokens - estimate)
         if room < 2000:
-            raise LLMMisconfigured(f"prompt '{name}' needs about {estimate} tokens, which leaves too little of LLM_CONTEXT_TOKENS={c.llm_context_tokens} "
+            raise LLMMisconfigured(f"prompt '{name}' needs about {estimate} tokens, which leaves too little of {m.provider.upper()}_CONTEXT_TOKENS={m.context_tokens} "
                                    "for the answer. Load the model with a larger context.")
-        if limit and effort == "none":  # thinking counts as output, so no limit when it is on
-            room = min(room, limit)
-        body = {"model": c.llm_model, "temperature": c.llm_temperature, "max_tokens": room,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                "response_format": {"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}}}
-        if effort:
-            body["reasoning_effort"] = effort
+        claude = m.provider == "anthropic"
+        # Not every model can stop thinking. Try the ways to turn it off, then the least thinking, and remember what the model accepts.
+        efforts = [m.effort] if m.effort != "none" else ["disabled", "between_tools", "low"] if claude else ["none", "low", ""]
         start = time.time()
-        r = self._request("/chat/completions", body, timeout=c.llm_timeout_seconds)
-        u = r.get("usage") or {}
-        usage = {"duration": time.time() - start, "tokens_in": u.get("prompt_tokens", 0), "tokens_out": u.get("completion_tokens", 0),
-                 "tokens_reasoning": (u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0, "served_by": r.get("model", "")}
-        usage["cost"] = (usage["tokens_in"] * c.price_input + usage["tokens_out"] * c.price_output) / 1e6
+        while True:
+            at = self.accepted.setdefault((m.base_url, m.name, m.effort), 0)
+            off = m.effort == "none" and efforts[at] in ("none", "disabled", "between_tools")
+            try:
+                text, usage = (self._anthropic if claude else self._openai)(m, system, user, schema, name, efforts[at], min(room, limit) if limit and off else room)  # thinking counts as output
+                break
+            except LLMMisconfigured as e:
+                if "HTTP 400" not in str(e) or not re.search("thinking|effort", str(e)) or at + 1 == len(efforts):
+                    raise
+                self.accepted[(m.base_url, m.name, m.effort)] = at + 1
+        usage |= {"duration": time.time() - start, "role": role, "provider": m.provider}
+        usage["cost"] = (usage["tokens_in"] * m.price_input + usage["tokens_out"] * m.price_output) / 1e6
         usage["reference_cost"] = (usage["tokens_in"] * c.reference_input + usage["tokens_out"] * c.reference_output) / 1e6
-        choices = r.get("choices") or [{}]
-        text = (choices[0].get("message") or {}).get("content") or ""
-        usage["finish"] = choices[0].get("finish_reason")
         try:
             if usage["finish"] == "length":
                 raise LLMBadOutput(f"the answer was cut off at {usage['tokens_out']} tokens")
+            if usage["finish"] in ("refusal", "content_filter"):
+                raise LLMBadOutput(f"the model refused to answer: {text[:200]}")
             answer = json.loads(_strip_fence(text))
             jsonschema.validate(answer, schema)
             return answer, usage
@@ -93,6 +135,25 @@ class LLM:
             err = e
         err.usage, err.text = usage, text
         raise err
+
+
+def _http_error(code, text):
+    """Waiting helps when the server is busy or still loads its model, but not when the account is out of money."""
+    message, busy = f"HTTP {code} from the LLM server: {text}", re.search(r"\b(un)?load(ed|ing)?\b|overloaded", text.lower())
+    paid = not re.search("insufficient_quota|spend limit|billing|credit balance", text.lower())
+    return LLMUnavailable(message) if paid and (code in (200, 408, 409, 425, 429) or code >= 500 or busy) else LLMMisconfigured(message)
+
+
+def _with_types(schema):
+    """OpenAI wants a type next to every enum."""
+    if isinstance(schema, list):
+        return [_with_types(x) for x in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {k: _with_types(v) for k, v in schema.items()}
+    if isinstance(schema.get("enum"), list) and "type" not in schema:
+        out["type"] = sorted({"null" if v is None else "integer" if isinstance(v, int) else "string" for v in schema["enum"]})
+    return out
 
 
 def _strip_fence(text: str) -> str:

@@ -115,7 +115,7 @@ function stepView(d,run){
 const callName=x=>x.startsWith("first-judge-")?"Judge, quick check":x.startsWith("judge-")?"Judge, full check":x.startsWith("writer-")?"Writer":x==="summary"?"Summary":"Analyst";
 function callView(e,run){const key=run+e.data.transcript,load=async()=>cache[key]=cache[key]||await api("/api/transcript",{run,path:e.data.transcript});
  const safe=f=>async()=>{try{return f(await load())}catch(x){return el("p",{class:"failed"},x.message)}};
- return el("div",{class:"call"},el("h3",null,callName(e.name)+`, try ${e.data.attempt}${e.ok?"":" (not usable)"}`),
+ return el("div",{class:"call"},el("h3",null,callName(e.name)+`, try ${e.data.attempt}${e.ok?"":" (not usable)"}`,e.data.served_by&&el("span",{class:"mut",style:"font-weight:400"}," · "+e.data.served_by+(e.data.provider?", "+e.data.provider:""))),
   more("in"+key,`Input: the prompt (${n(e.tokens_in)} tokens)`,safe(t=>[["Instructions",t.system],["Prompt",t.user]].map(([a,b])=>[el("h3",null,a),el("pre",null,str(b))]).flat())),
   more("out"+key,`Output: the response (${n(e.tokens_out)} tokens)`,safe(t=>el("pre",null,str(t.answer)))),
   more("why"+key,"Output, easy to read",safe(t=>decisions(e.name,t))))}

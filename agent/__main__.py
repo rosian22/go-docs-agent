@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import ui
 from .config import Config, ConfigError
-from .llm import LLM, LLMMisconfigured, LLMUnavailable
+from .llm import LLM, LLMBadOutput, LLMMisconfigured, LLMUnavailable
 from .machine import Machine
 from .report import status_text
 from .store import Store
@@ -43,7 +43,7 @@ def request_run(store, cfg, fresh):
     if active:
         log(f"continuing unfinished run {active['id']} (use --fresh to start over)")
         return active["id"]
-    run_id = store.create_run(Machine.FIRST, cfg.target_repo, cfg.target_ref, cfg.llm_model, {"full": True} if fresh else None)
+    run_id = store.create_run(Machine.FIRST, cfg.target_repo, cfg.target_ref, cfg.models_text, {"full": True} if fresh else None)
     log(f"new run {run_id}")
     return run_id
 
@@ -72,7 +72,7 @@ def cmd_serve(cfg, store, args):
     while not lock.take():
         log("another agent process is working, waiting")
         time.sleep(5)
-    log(f"ready, target {cfg.target_repo}, model {cfg.llm_model}")
+    log(f"ready, target {cfg.target_repo}, model {cfg.models_text}")
     not_before = 0
     while True:
         run = store.active_run()
@@ -112,19 +112,23 @@ def cmd_runs(cfg, store, args):
 
 
 def cmd_doctor(cfg, store, args):
-    ok = True
-    try:
-        llm = LLM(cfg)
-        names = llm.models()
-        found = cfg.llm_model in names
-        ok &= found
-        print(f"{'ok ' if found else 'BAD'} LLM server reachable; model {cfg.llm_model} {'is listed' if found else 'is NOT listed. Available: ' + ', '.join(names)}")
-        if found:
-            answer, u = llm.ask("Answer in JSON.", "Is 2 + 2 equal to 4?", {"type": "object", "properties": {"yes": {"type": "boolean"}}, "required": ["yes"], "additionalProperties": False}, "doctor")
-            print(f"ok  answers in JSON: {answer}, {u['duration']:.1f}s, {u['tokens_out'] / max(u['duration'], .01):.0f} tokens/s, served by {u['served_by']}")
-    except (LLMUnavailable, LLMMisconfigured) as e:
-        ok = False
-        print("BAD LLM:", e)
+    ok, llm, seen = True, LLM(cfg), {}
+    for role, m in cfg.models.items():
+        seen.setdefault((m.base_url, m.api_key, m.name, m.effort), []).append(role)
+    for roles in seen.values():
+        role, m = roles[0], cfg.models[roles[0]]
+        who = f"{', '.join(roles)}: {m.name} on {m.provider}"
+        try:
+            llm.check_model(role)
+            answer, u = llm.ask("Answer in JSON.", "Is 2 + 2 equal to 4?", {"type": "object", "properties": {"yes": {"type": "boolean"}}, "required": ["yes"], "additionalProperties": False}, "doctor", role)
+            print(f"ok  {who}. Answers in JSON: {answer}, {u['duration']:.1f}s, {u['tokens_out'] / max(u['duration'], .01):.0f} tokens/s, served by {u['served_by']}")
+        except LLMBadOutput as e:
+            ok = False
+            print(f"BAD {who}: {e}. The agent needs a server that can answer with a JSON schema")
+        except (LLMUnavailable, LLMMisconfigured) as e:
+            ok = False
+            print(f"BAD {who}: {e}")
+    ok &= not cfg.publish or bool(cfg.github_token)
     print(f"{'ok ' if not cfg.publish or cfg.github_token else 'BAD'} publishing is {'on, token ' + ('set' if cfg.github_token else 'MISSING') if cfg.publish else 'off'}; target {cfg.target_repo}, protected: {', '.join(cfg.protected_repos) or 'none'}")
     return 0 if ok else 1
 

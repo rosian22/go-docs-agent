@@ -55,7 +55,7 @@ sequenceDiagram
 | Check | Pass or fail, and every problem found. For the judge: every claim with its verdict and proof, and the reason where there was a doubt |
 | Retry | Round number and the problems sent back |
 
-Tokens in `local.env` are removed before anything is written.
+The GitHub token and every `*_API_KEY` in `local.env` are removed before anything is written.
 
 ## Looking at a run
 
@@ -74,4 +74,4 @@ Each run has a folder with `trace.jsonl`, `summary.md`, `facts.json`, `llm/` (ev
 
 ## Cost
 
-Cost is tokens times the prices in `local.env`. A local model costs 0, so the trace also shows a reference cost: what the same tokens would cost on the model named in `REFERENCE_PRICE_NAME`. It does not include electricity.
+Cost is tokens times the prices in `local.env`, with the price of the model that made the call. A local model costs 0, so the trace also shows a reference cost: what the same tokens would cost on the model named in `REFERENCE_PRICE_NAME`. It does not include electricity.

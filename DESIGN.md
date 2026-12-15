@@ -16,6 +16,8 @@ clone > facts > changes > ANALYST > annotations + swag > spec checks > WRITER > 
 | Writer | Per section: short statements, each citing code | none, same |
 | Judge | Per route and section: is each statement true? Must point to the code that proves it | none, same |
 
+Each role can use its own model: local, OpenAI or Anthropic.
+
 The roles have no tools on purpose. Code gathers the context and applies the answers, so each call is small, repeatable and easy to trace. The tools belong to the pipeline: a Go type-checker program (`gofacts`), `swag`, `go`, `git` and an HTTP prober.
 
 **Stop conditions:** 2 retries per route, per section and for the judge. A route that still contradicts the code stops the run and nothing is published. A statement that still fails a check by code is removed. Claims the judge still disputes are listed in the pull request.
