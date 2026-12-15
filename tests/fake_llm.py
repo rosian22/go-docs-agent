@@ -19,12 +19,13 @@ LIST = {"summary": "List items", "description": "Returns every item.", "params":
 class FakeLLM:
     def __init__(self):
         self.calls = []
+        self.doubt = False   # the quick check doubts everything, so the full check runs
         self.override = {}   # call name -> list of answers or exceptions, used first
 
     def check_model(self):
         pass
 
-    def ask(self, system, user, schema, name, effort=""):
+    def ask(self, system, user, schema, name, effort="", limit=0):
         self.calls.append(name)
         usage = {"duration": 0.01, "tokens_in": 100, "tokens_out": 10, "tokens_reasoning": 0, "cost": 0.0, "reference_cost": 0.001, "served_by": "fake", "finish": "stop"}
         queue = self.override.get(name)
@@ -39,6 +40,12 @@ class FakeLLM:
     def correct(self, name, user, schema):
         if name == "analyst":
             return copy.deepcopy(ITEM if "Route: GET /items/{id}" in user else LIST)
+        if name == "summary":
+            return {"points": ["- Something changed.", "`NotInTheChange` is new."]}
+        if name.startswith("first-judge-"):
+            n = schema["properties"]["verdicts"]["minItems"]
+            line = next(l for l in user.split("\n") if re.match(r"\d+: .*(func |run:)", l))
+            return {"verdicts": [{"id": i, "line": int(line.split(":")[0]), "reason": "", "verdict": "unsupported" if self.doubt else "supported"} for i in range(1, n + 1)]}
         if name.startswith("judge-"):
             n = schema["properties"]["verdicts"]["minItems"]
             quote = next(l for l in user.split("\n") if "func " in l or l.startswith("run:"))

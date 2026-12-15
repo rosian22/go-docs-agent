@@ -2,10 +2,10 @@
 
 ## The flow
 
-A fixed pipeline with three narrow model roles, not a free-roaming agent. The work is known in advance, so plain code decides what happens next. The model does only what needs judgement: explain code, and check explanations. Diagrams: [docs/architecture.md](docs/architecture.md).
+A fixed pipeline with three narrow model roles, not a free-roaming agent. The work is known in advance, so plain code decides what happens next. The model does only what needs judgement: explain code, and check explanations. On an update, one extra short call summarises what changed in the docs, about 10 seconds. Diagrams: [docs/architecture.md](docs/architecture.md).
 
 ```
-clone > facts > changes > ANALYST > annotations + swag > spec checks > WRITER > doc checks > JUDGE > assemble > gates > PR
+clone > facts > changes > ANALYST > annotations + swag > spec checks > WRITER > doc checks > JUDGE > assemble > gates > summary > PR
                              ^______________________________|            ^___________|__________|
                              ^_________________________________________________________|
 ```
@@ -14,7 +14,7 @@ clone > facts > changes > ANALYST > annotations + swag > spec checks > WRITER > 
 |---|---|---|
 | Analyst | Per route: defaults, limits, allowed values, what causes each error | none, answers in a strict JSON schema |
 | Writer | Per section: short statements, each citing code | none, same |
-| Judge | Per route and section: is each statement true? Must quote the code and give a reason | none, same |
+| Judge | Per route and section: is each statement true? Must point to the code that proves it | none, same |
 
 The roles have no tools on purpose. Code gathers the context and applies the answers, so each call is small, repeatable and easy to trace. The tools belong to the pipeline: a Go type-checker program (`gofacts`), `swag`, `go`, `git` and an HTTP prober.
 
@@ -26,7 +26,7 @@ The roles have no tools on purpose. Code gathers the context and applies the ans
 
 - **Analyst:** one route's facts and only the functions, types and constants its handler reaches. About 500 to 2,600 tokens.
 - **Writer:** the code relevant to one section, selected by rules, plus a list of things it must mention. On an update it also gets the existing text and the diff, and returns only edits. That keeps unchanged text unchanged. The analyst does the same for a changed route.
-- **Judge:** single sentences, the same code and the live answers, but not the citations, so it cannot simply agree with them.
+- **Judge:** single sentences, the same code and the live answers, but not the citations, so it cannot simply agree with them. Sentences confirmed in an earlier run are skipped while they and the code they cite are unchanged.
 - **Retries:** the previous answer and the exact failed checks.
 
 ## Verification
@@ -42,13 +42,15 @@ The roles have no tools on purpose. Code gathers the context and applies the ans
 
 Writer and judge are the same model, so agreement is not proof. Three things make the judge useful anyway:
 
-- A "supported" verdict counts only with a real quote from the code.
+- A "supported" verdict counts only with a real line or quote from the code.
 - It judges one sentence at a time and sees what the running service really answered. Our first version judged whole paragraphs, and reading its output by hand we found three false half-sentences it had accepted, such as "defaults to RON if empty *or invalid*".
-- We measure it. On 34 claims about catalog-poc it caught 18 of 18 false ones, including those it had missed, and accepted 16 of 16 true ones (`evals/judge_eval.py`).
+- We measure it. On 34 claims about catalog-poc it caught 18 of 18 false ones, including those it had missed, and accepted 15 of 16 true ones (`evals/judge_eval.py`).
+
+The judge was also the slowest part, 57% of a full run. It now does a quick check with only a line number per sentence, and a full check with quote and reason only where the quick one has a doubt.
 
 ## Decisions
 
-- **Python, no agent framework.** The flow is a fixed graph of 12 states. A framework would hide the two things that matter here: the transitions and the trace.
+- **Python, no agent framework.** The flow is a fixed graph of 13 states. A framework would hide the two things that matter here: the transitions and the trace.
 - **A small Go program for facts.** Go's own type checker follows `writeError()` wrappers, `Specs: p.Specs` copies and constants. Regular expressions or the model would guess.
 - **A local model (Qwen3.6 35B A3B, 4-bit).** Good enough because the checks are strict. Thinking is off: it was 3 to 7 times slower and no more accurate in a small comparison (one route, one section and 24 judge claims).
 - **Swagger 2.0 with swag v1**, the stable release. It has no `oneOf`, so the three shapes of `specs` are in an `x-field-variants` extension and in the docs.
@@ -58,7 +60,8 @@ Writer and judge are the same model, so agreement is not proof. Three things mak
 
 ## Known limitations
 
-- A wrong explanation with a valid citation is caught only by the judge, and its test is small: 34 claims, one service, and we tuned the judge on some of them.
+- A wrong explanation with a valid citation is caught only by the judge, and its test is small: 34 claims, one service, and we tuned the judge on some of them. After an update run it had confirmed 200 of 200 statements. A separate review of all 190 sentences found 4 wrong and 7 imprecise, so about 94% were fully right. The worst said there is no health check: writer and judge were not shown the router, and both took "not in this code" for "does not exist".
+- An update is not fast yet. Small commits took 8 to 12 minutes with the local model, against 13 to 17 for a full run. One new query parameter took 11.5, because it touches most sections and the model answers one call at a time.
 - The extractor knows `net/http` with constant route patterns. Chi, Gin or generated routers need an adapter.
 - Only GET routes are probed. Request bodies are extracted but their limits are not tested.
 - Error codes are recognised by a helper parameter named `code`.

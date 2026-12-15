@@ -16,9 +16,10 @@ WORK = {
                     ("Compare the specs with the code", "spec matches code", True), ("Compare the specs with the real answers", "spec matches running service", True)],
     "write": [("Ask the model to write the section", "writer-", True)],
     "doc_checks": [("Check citations, numbers, names and coverage", "docs match code", True)],
-    "judge": [("Ask the judge about each claim", "judge-", True), ("Check that its quotes are real", "verdicts", True)],
+    "judge": [("Quick check of every sentence", "first-judge-", True), ("Full check where there is doubt", "judge-", False), ("Check that the quotes are real", "verdicts", True)],
     "assemble": [("Restore the clean code", "restore clean code", True), ("Generate swagger.json and swagger.yaml", "swag init", True), ("Find the new line numbers for links", "gofacts facts", True)],
     "final_gates": [("Build", "go build", True), ("Vet", "go vet", True), ("Run the tests", "go test", True), ("Prove that only comments changed", "gofacts guard", True)],
+    "summarise": [("Ask the model what changed in the documentation", "summary", True), ("Check the code names it uses", "names in the summary", True)],
     "publish": [("Create the commit", "git commit", False), ("Save the patch", "git diff result", False), ("Save the bundle", "git bundle", False),
                 ("Push the branch", "git push", False), ("Open the pull request", "github pull request", False)],
 }

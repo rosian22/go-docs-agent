@@ -27,6 +27,11 @@ quote is one line copied exactly from the source or from the observed answers th
 reason is one short sentence that says what the quoted code does and why that fits or contradicts the claim."""
 
 
+# The quick check: a line number instead of a copied quote, and a reason only for doubts.
+QUICK_SYSTEM = JUDGE_SYSTEM.split("quote is one line")[0] + """Every line starts with its number. line is the number of the one line that decides the matter.
+reason: for an unsupported claim, one short sentence that says what the code really does. For a supported claim, leave it empty ("")."""
+
+
 def makefile_targets(files):
     return [t for t in re.findall(r"^([A-Za-z][\w-]*)\s*:(?!=)", files.get("Makefile", ""), flags=re.M)]
 
@@ -131,21 +136,35 @@ def write_schema(cites):
     return _obj({"blocks": {"type": "array", "items": block_schema(cites), "minItems": 3}})
 
 
-def fix_schema(cites, n):
-    ids = {"type": "integer", "minimum": 1, "maximum": max(n, 1)}
-    return _obj({"replace": {"type": "array", "items": _obj({"id": ids, "block": block_schema(cites)})},
-                 "delete": {"type": "array", "items": ids}, "add": {"type": "array", "items": block_schema(cites)}})
+def named_blocks(feedback) -> list:
+    """The block numbers a review complained about. Empty if a complaint is about the whole section."""
+    found = [re.match(r"block (\d+)[,:]", f) for f in feedback]
+    return sorted({int(m[1]) for m in found}) if found and all(found) else []
 
 
-def numbered(blocks):
-    return "\n".join(f"{i}. {('[' + b['heading'] + '] ') if b['heading'] else ''}{b['text']} (cites: {', '.join(b['cites'])})" for i, b in enumerate(blocks, 1))
+def fix_schema(cites, n, only=()):
+    """With only, the model cannot touch any other block. Otherwise it tends to repeat correct ones, which costs time."""
+    ids = {"type": "integer", "enum": list(only) or list(range(1, max(n, 1) + 1))}
+    most = {"maxItems": len(only)} if only else {}
+    return _obj({"replace": {"type": "array", "items": _obj({"id": ids, "block": block_schema(cites)}), **most},
+                 "delete": {"type": "array", "items": ids, **most}, "add": {"type": "array", "items": block_schema(cites), **({"maxItems": 0} if only else {})}})
+
+
+def numbered(blocks, only=()):
+    """cites are on their own line, or the model copies them into the text."""
+    return "\n".join(f"{i}. {('[' + b['heading'] + '] ') if b['heading'] else ''}{b['text']}\n   cites = {json.dumps(b['cites'])}" for i, b in enumerate(blocks, 1) if not only or i in only)
+
+
+def source_prompt(src, notes):
+    out = [f"Source code:\n\n{render_source(src)}"]
+    if notes:
+        out.append("Observed on the running service. Use it to get the behaviour right, and cite the code that causes it (the routing code when no handler matches):\n" + notes)
+    return out
 
 
 def write_prompt(sid, src, must, notes):
     s = SECTIONS[sid]
-    out = [f"Source code:\n\n{render_source(src)}"]
-    if notes:
-        out.append("Observed on the running service. Use it to get the behaviour right, and cite the code that causes it (the routing code when no handler matches):\n" + notes)
+    out = source_prompt(src, notes)
     out.append(f"Write the section \"{s['title']}\".\n{s['brief']}")
     if must:
         out.append("It must mention each of these, spelled like this: " + ", ".join(must))
@@ -161,6 +180,10 @@ def tidy(blocks):
 
 
 def fix_prompt(sid, src, must, notes, blocks, feedback, updated, diff=""):
+    if only := named_blocks(feedback):
+        return "\n\n".join([*source_prompt(src, notes), f"These blocks of the section \"{SECTIONS[sid]['title']}\" need a correction:\n" + numbered(blocks, only),
+                            "A review found these problems:\n" + "\n".join(f"- {f}" for f in feedback),
+                            "Return each of these blocks corrected in replace, by its number. Change only what the problem names. Use delete if a block has nothing true left to say."])
     why = ("The source code changed since this section was written. Find the blocks that are now wrong or incomplete."
            + (f"\nWhat changed in the code (lines with - are gone, lines with + are new):\n{diff}" if diff else "") if updated else
            "A review found these problems:\n" + "\n".join(f"- {f}" for f in feedback))
@@ -238,10 +261,29 @@ def claims(blocks):
     return [{"text": s, "block": i, "cites": b["cites"]} for i, b in enumerate(blocks, 1) for s in sentences(b["text"])]
 
 
-def judge_prompt(src, claims, notes):
-    out = [f"Source code:\n\n{render_source(src)}"]
-    if notes:
-        out.append("Observed on the running service:\n" + notes)
+def quick_schema(n, last_line):
+    number = {"type": "integer", "minimum": 1}
+    return _obj({"verdicts": {"type": "array", "minItems": n, "maxItems": n, "items": _obj({
+        "id": {**number, "maximum": n}, "line": {**number, "maximum": last_line}, "reason": {"type": "string"}, "verdict": {"type": "string", "enum": ["supported", "unsupported"]}})}})
+
+
+def evidence_text(src, notes) -> str:
+    return f"Source code:\n\n{render_source(src)}" + (f"\n\nObserved on the running service:\n{notes}" if notes else "")
+
+
+def number_lines(text):
+    """(text with numbered lines, the lines). Empty lines and titles get no number."""
+    lines, out = [], []
+    for line in text.split("\n"):
+        if line.strip() and not line.startswith(("### ", "Source code:", "Observed on ")):
+            lines.append(line)
+            line = f"{len(lines)}: {line}"
+        out.append(line)
+    return "\n".join(out), lines
+
+
+def judge_prompt(evidence, claims):
+    out = [evidence]
     lines = ["Claims. An empty line starts a new paragraph, so \"it\" refers to the claim above."]
     for i, c in enumerate(claims, 1):
         if i > 1 and c.get("block") != claims[i - 2].get("block"):
@@ -261,3 +303,26 @@ def read_verdicts(verdicts, claims, src, notes):
         result = "disputed" if v["verdict"] == "unsupported" else "confirmed" if v["verdict"] and real_quote(v["quote"], text) else "not proven"
         out.append({"id": i, "block": b.get("block"), "text": b["text"], "verdict": result, "quote": v["quote"], "reason": v["reason"]})
     return out
+
+
+def judge(ask, src, claims, notes):
+    """Quick check of every claim, then a full check of every paragraph with a doubt.
+
+    ask(full, system, prompt, schema) calls the model. The quick check costs half the time and is
+    just as good at finding mistakes, but it doubts more correct claims. See evals/judge_eval.py."""
+    evidence = evidence_text(src, notes)
+    numbered_evidence, lines = number_lines(evidence)
+    answer = ask(False, QUICK_SYSTEM, judge_prompt(numbered_evidence, claims), quick_schema(len(claims), len(lines)))
+    quick = [{**v, "quote": lines[v["line"] - 1]} for v in answer["verdicts"]]
+    verdicts = read_verdicts(quick, claims, src, notes)
+    doubts = [i for i, v in enumerate(verdicts) if v["verdict"] != "confirmed"]
+    quick_by_id = {v["id"]: v for v in quick}
+    blocks = {claims[i]["block"] for i in doubts if "block" in claims[i]}
+    again = [i for i, c in enumerate(claims) if i in doubts or c.get("block") in blocks]
+    if again:
+        part = [claims[i] for i in again]
+        answer = ask(True, JUDGE_SYSTEM, judge_prompt(evidence, part), judge_schema(len(part)))
+        for i, v in zip(again, read_verdicts(answer["verdicts"], part, src, notes)):
+            doubt = quick_by_id.get(i + 1, {}).get("reason") or "the line it pointed to proves nothing"
+            verdicts[i] = {**v, "id": i + 1, "check": "full", "doubt": doubt if i in doubts else ""}
+    return verdicts

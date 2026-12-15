@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .report import LABELS
+from .summary import doc_lines
 from .work import progress
 
 PAGE = Path(__file__).with_name("ui.html")
@@ -66,6 +67,8 @@ class Reader:
         for r in out:
             ctx = json.loads(r.pop("ctx"))
             r.update(source_sha=ctx.get("source_sha"), why=ctx.get("why", "forced with --fresh" if ctx.get("full") else ""), result=last.get(r["id"], ""))
+            if ctx.get("pr_url") and r["why"] != "checked, nothing new":
+                r["result"] = "pull request " + ctx["pr_url"].rsplit("/", 1)[-1]
         return out
 
     def run(self, run_id):
@@ -73,7 +76,7 @@ class Reader:
         ctx = json.loads(run.pop("ctx"))
         loops = [{"step_id": e["step_id"], "name": e["name"], "at": e["ts"], **json.loads(e["data"])} for e in self.rows("SELECT * FROM events WHERE run_id=? AND kind='retry' ORDER BY id", run_id)]
         return {"run": run, "totals": self.one(f"SELECT {TOTALS} FROM events WHERE run_id=?", run_id), "steps": self.steps(run_id), "loops": loops,
-                "activity": self.activity(run_id), "now": time.time(), "commits": ctx.get("commits", []), "source_sha": ctx.get("source_sha"), "pr_url": ctx.get("pr_url"),
+                "activity": self.activity(run_id), "now": time.time(), "commits": ctx.get("commits", []), "source_sha": ctx.get("source_sha"), "pr_url": ctx.get("pr_url"), "change_summary": ctx.get("change_summary", []),
                 "left": {k: ctx.get(k, []) for k in ("todo_routes", "todo_sections", "to_judge")}, "judge": ctx.get("judge", {})}
 
     def step(self, run_id, step_id):
@@ -98,15 +101,7 @@ class Reader:
     def result(self, run_id):
         """The text a run produced: every section and every route description."""
         ctx = json.loads(self.one("SELECT ctx FROM runs WHERE id=?", run_id)["ctx"])
-        out = {}
-        for rid, s in ctx.get("specs", {}).items():
-            lines = [s["summary"], s["description"]]
-            lines += [f"{p['name']}: {p['type']}, {'required' if p['required'] else 'optional'}, default {p['default']}, allowed {p['enum'] or 'any'}, from {p['minimum']} to {p['maximum']}. {p['description']}" for p in s["params"]]
-            lines += [f"{r['status']} {r['error_code'] or ''}: {r['when']}" for r in s["responses"]]
-            out["API · " + rid] = lines
-        for sid, blocks in ctx.get("sections", {}).items():
-            out["Docs · " + sid] = [(f"[{b['heading']}] " if b["heading"] else "") + b["text"] for b in blocks]
-        return out
+        return doc_lines(ctx.get("specs"), ctx.get("sections"))
 
     def compare(self, a, b):
         out = {"runs": [], "steps": [], "texts": []}

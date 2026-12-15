@@ -48,17 +48,23 @@ Set at least these in `local.env`:
 ./docagent run
 ```
 
-This one command builds the container, clones the repo fresh and documents it. With a local 35B model it takes about 10 minutes for catalog-poc.
+This one command builds the container, clones the repo fresh and documents it. With a local 35B model the first run takes 13 to 17 minutes for catalog-poc. Nearly all of that is the model writing.
 
 Without the helper script: `docker compose build && docker compose run --rm agent run`.
 
 ## Watch it
 
-Open the web page at `http://localhost:8090`, or at the address you set in `UI_BIND`. It is read-only and shows:
+Open the web page at `http://localhost:8090`, or at the address you set in `UI_BIND`.
 
-- **Run:** what the agent does right now, and every step with its time, tokens and result. Click a step to see its list of work, its log, the full prompt and answer, and the judge's reason for each claim.
+[![The web page: totals, steps and the details of one step](docs/images/web-run.png)](docs/web-page.md)
+
+It is read-only and shows:
+
+- **Run:** what the agent does right now, and every step with its time, tokens and result. Click a step to see its list of work, its log, the input and output of each model call, and the judge's verdicts.
 - **Loops:** what was sent back, by which check, and why.
 - **All runs** and **Compare:** differences between two runs in tokens, time and text.
+
+More pictures: [The web page](docs/web-page.md).
 
 The page has no login. Keep `UI_BIND` on localhost or a private network.
 
@@ -81,7 +87,7 @@ The agent pushes only to `docagent/*` branches of `TARGET_REPO`. It refuses to p
 Run the same command. The agent looks for commits newer than the last documented one.
 
 - **None:** it stops after about a second and uses no tokens.
-- **Some:** it edits the routes and sections whose code changed. The judge checks only new sentences and sentences about changed code.
+- **Some:** it edits the routes and sections whose code changed. The judge checks only new sentences and sentences about changed code. Small commits took 8 to 12 minutes in our tests. At the end it writes a short summary of what changed in the documentation, about 10 seconds extra, for the pull request and the web page.
 
 A new branch counts as "some" if it builds on a documented commit. To try a change on a branch, set `TARGET_REF` to it.
 
@@ -119,4 +125,5 @@ In your fork:
 - [DESIGN.md](DESIGN.md): the choices, verification, limits and next steps
 - [Architecture](docs/architecture.md): diagrams, what each step sees, code map
 - [State machine and tracing](docs/state-and-tracing.md)
+- [The web page](docs/web-page.md), with screenshots
 - Tests: `./docagent test`. They use a scripted model, so they need no model server.

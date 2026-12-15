@@ -36,6 +36,7 @@ summary{cursor:pointer;padding:3px 0}
 .claim{border-left:3px solid currentColor;padding:2px 0 2px 10px;margin:10px 0}.claim>*{color:var(--ink)}.claim p{margin:2px 0}
 .ins{background:var(--add)}.rem{background:var(--del)}
 .now{border-color:var(--run)}
+.call{border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:8px 0}.call h3:first-child{margin-top:0}
 .link{border:0;background:none;padding:0;color:var(--run);text-decoration:underline}
 @media(prefers-reduced-motion:no-preference){.spin{display:inline-block;animation:p 1.2s ease-in-out infinite alternate}@keyframes p{to{opacity:.35}}}
 </style>
@@ -76,6 +77,7 @@ function runView(d,s){
  return[el("section",{class:"card"},el("h2",null,"Run "+r.id+" ",tag(r.status)),
    el("p",{class:"mut",style:"margin:0 0 10px"},`${r.target} at ${(d.source_sha||r.base_sha||"").slice(0,7)||"…"}, ${r.model}, started ${when(r.created)}`),tiles(r,d.totals,d.now),
    r.error&&el("pre",{class:"failed"},r.error),d.pr_url&&el("p",null,"Pull request: "+d.pr_url),
+   d.change_summary.length?[el("h3",null,"What changed in the documentation"),el("ul",{style:"margin:0 0 10px;padding-left:20px"},d.change_summary.map(p=>el("li",null,p)))]:null,
    d.commits.length?more("commits"+r.id,d.commits.length+" new commits covered",()=>el("pre",null,d.commits.join("\n"))):null),
   active(r.status)&&el("section",{class:"card now"},el("h2",null,"Right now"),
    el("p",{style:"margin:0"},d.activity?[icon("running")," ",stepName(d.steps.find(x=>x.id===d.activity.step_id)),": ",d.activity.name," for "+dur(d.now-d.activity.started)]:r.status==="waiting"?"Waiting for something outside the agent. It resumes by itself.":"Between two pieces of work"),
@@ -105,13 +107,40 @@ function stepView(d,run){
     el("span",{class:"num mut"},w.status==="running"?dur(d.now-d.activity.started):w.seconds?dur(w.seconds):"")))),
   llm.length?[el("h3",null,"Model calls"),el("div",{class:"scroll"},el("table",null,el("thead",null,el("tr",null,["Try","Tokens in","Tokens out","Thinking","Speed","Time","Reference cost"].map(x=>el("th",null,x)))),
     el("tbody",null,llm.map(e=>el("tr",null,[e.data.attempt,n(e.tokens_in),n(e.tokens_out),n(e.tokens_reasoning),e.duration?Math.round(e.tokens_out/e.duration)+" tok/s":"",dur(e.duration),usd(e.reference_cost)].map(x=>el("td",null,String(x)))))))),
-    llm.map(e=>more("llm"+run+e.id,`Prompt and answer, try ${e.data.attempt}${e.ok?"":" (not usable)"}`,async()=>{try{const t=cache[run+e.data.transcript]=cache[run+e.data.transcript]||await api("/api/transcript",{run,path:e.data.transcript});return[["Instructions",t.system],["Prompt",t.user],["Answer",t.answer]].map(([a,b])=>[el("h3",null,a),el("pre",null,str(b))]).flat()}catch(x){return el("p",{class:"failed"},x.message)}}))]:null,
+    llm.map(e=>callView(e,run))]:null,
   verdicts?judge(verdicts.data.verdicts,verdicts.data.already_confirmed):null,
   el("h3",null,"Log"),ev.length?ev.map(e=>logRow(e,run)):el("p",{class:"mut"},"Nothing recorded yet.")].flat()}
 
+// One model call: the prompt, the response, and the response in a readable form.
+const callName=x=>x.startsWith("first-judge-")?"Judge, quick check":x.startsWith("judge-")?"Judge, full check":x.startsWith("writer-")?"Writer":x==="summary"?"Summary":"Analyst";
+function callView(e,run){const key=run+e.data.transcript,load=async()=>cache[key]=cache[key]||await api("/api/transcript",{run,path:e.data.transcript});
+ const safe=f=>async()=>{try{return f(await load())}catch(x){return el("p",{class:"failed"},x.message)}};
+ return el("div",{class:"call"},el("h3",null,callName(e.name)+`, try ${e.data.attempt}${e.ok?"":" (not usable)"}`),
+  more("in"+key,`Input: the prompt (${n(e.tokens_in)} tokens)`,safe(t=>[["Instructions",t.system],["Prompt",t.user]].map(([a,b])=>[el("h3",null,a),el("pre",null,str(b))]).flat())),
+  more("out"+key,`Output: the response (${n(e.tokens_out)} tokens)`,safe(t=>el("pre",null,str(t.answer)))),
+  more("why"+key,"Output, easy to read",safe(t=>decisions(e.name,t))))}
+
+const between=(text,from,to)=>{const i=text.indexOf(from);if(i<0)return"";const rest=text.slice(i+from.length),j=rest.indexOf(to);return(j<0?rest:rest.slice(0,j)).trim()};
+function decisions(name,t){const a=t.answer;if(!a||typeof a!=="object")return el("p",{class:"failed"},t.error||"The answer was not usable.");
+ const sentBack=between(t.user,"A review found these problems:\n","\n\n"),changed=between(t.user,"What changed in the code (lines with - are gone, lines with + are new):\n","\n\nReturn only")||between(t.user,"What changed (lines with - are gone, lines with + are new):\n","\n\nKeep every");
+ const out=[sentBack&&[el("h3",null,"It was asked to fix"),el("pre",null,sentBack)],changed&&[el("h3",null,"Code change it was shown"),el("pre",null,changed.split("\n").map(l=>el("div",{class:l[0]==="+"?"ins":l[0]==="-"?"rem":null},l||" ")))]];
+ const old=i=>{const m=t.user.match(new RegExp("^"+i+"\\. (.*?)(?: \\(cites: .*\\))?$","m"));return m&&m[1]};
+ const block=(b,was)=>el("div",{class:"claim skipped"},was&&el("p",{class:"rem"},"− "+was),el("p",{class:was?"ins":null},(was?"+ ":"")+b.text),el("p",{class:"mut"},"Based on: "+b.cites.join(", ")));
+ const item=(title,text,proof)=>el("div",{class:"claim skipped"},el("p",null,el("b",null,title)," ",text),proof&&el("pre",null,proof));
+ if(a.verdicts){const claims=Object.fromEntries([...between(t.user,"refers to the claim above.\n","\n\nGive one verdict").matchAll(/^(\d+)\. (.*)$/gm)].map(m=>[m[1],m[2]]));
+  const lines={};for(const m of t.user.matchAll(/^(\d+): (.*)$/gm))lines[m[1]]=lines[m[1]]||m[2];
+  out.push(el("h3",null,"Decision per sentence"),[...a.verdicts].sort((x,y)=>(x.verdict==="supported")-(y.verdict==="supported")||x.id-y.id).map(v=>el("div",{class:"claim "+(v.verdict==="supported"?"confirmed":"disputed")},el("p",null,tag(v.verdict)," ",claims[v.id]||"sentence "+v.id),v.reason&&el("p",{class:"mut"},"Reason: "+v.reason),(v.quote||lines[v.line])&&el("pre",null,v.quote||lines[v.line]))))}
+ else if(a.blocks)out.push(el("h3",null,"Paragraphs it wrote"),a.blocks.map(b=>block(b)));
+ else if(a.replace){const d=a.delete.filter(i=>!a.replace.some(r=>r.id===i));out.push(a.replace.length&&[el("h3",null,"Changed"),a.replace.map(r=>block(r.block,old(r.id)||"paragraph "+r.id))],a.add.length&&[el("h3",null,"Added"),a.add.map(b=>block(b))],d.length&&[el("h3",null,"Deleted"),d.map(i=>el("p",{class:"rem"},"− "+(old(i)||"paragraph "+i)))],!a.replace.length&&!a.add.length&&!d.length&&el("p",null,"It decided that nothing needs to change."))}
+ else if(a.responses)out.push(el("h3",null,"Description"),el("p",null,el("b",null,a.summary)),el("p",null,a.description),a.params.length&&[el("h3",null,"Parameters, with the code it relied on"),a.params.map(p=>item(p.name,`${p.type}, ${p.required?"required":"optional"}${p.default!=null?", default "+p.default:""}${p.enum.length?", one of "+p.enum.join(", "):""}${p.minimum!=null?", from "+p.minimum:""}${p.maximum!=null?", up to "+p.maximum:""}. ${p.description}`,p.evidence))],
+  el("h3",null,"Answers, with the code it relied on"),a.responses.map(r=>item(r.status+(r.error_code?" "+r.error_code:""),r.when,r.evidence)));
+ else if(a.points)out.push(el("ul",null,a.points.map(p=>el("li",null,p))));
+ else out.push(el("pre",null,str(a)));
+ return out.flat(4).filter(Boolean)}
+
 function judge(vs,known){const c=k=>vs.filter(v=>v.verdict===k).length,order={disputed:0,"not proven":1,confirmed:2};
- return[el("h3",null,"What the judge decided"),el("p",{style:"margin:0"},`${c("confirmed")} confirmed, ${c("disputed")} disputed, ${c("not proven")} not proven.${known?` ${known} more were confirmed earlier and have not changed.`:""} Not proven means the judge agreed but its quote is not in the code.`),
-  [...vs].sort((a,b)=>order[a.verdict]-order[b.verdict]||a.id-b.id).map(v=>el("div",{class:"claim "+v.verdict.replace(" ","")},el("p",null,tag(v.verdict)," ",v.text),el("p",{class:"mut"},"Reason: "+v.reason),v.quote&&el("pre",null,v.quote)))]}
+ return[el("h3",null,"What the judge decided"),el("p",{style:"margin:0"},`${c("confirmed")} confirmed, ${c("disputed")} disputed, ${c("not proven")} not proven.${known?` ${known} more were confirmed earlier and have not changed.`:""} Not proven means the judge agreed but its quote is not in the code. A sentence confirmed in the quick check shows only the line that proves it.`),
+  [...vs].sort((a,b)=>order[a.verdict]-order[b.verdict]||a.id-b.id).map(v=>el("div",{class:"claim "+v.verdict.replace(" ","")},el("p",null,tag(v.verdict)," ",v.text),v.doubt&&el("p",{class:"mut"},"The quick check had a doubt: "+v.doubt+". So the full check decided."),v.reason&&el("p",{class:"mut"},"Reason: "+v.reason),v.quote&&el("pre",null,v.quote)))]}
 
 function logRow(e,run){const{verdicts,already_confirmed,attempt,transcript,...rest}=e.data;const body=Object.entries(rest).filter(([,v])=>v!==""&&v!=null&&!(Array.isArray(v)&&!v.length)&&!(typeof v==="object"&&!Object.keys(v).length));
  const head=[el("span",{class:"mut"},clock(e.ts)+" "),icon(e.ok?"done":"failed")," "+e.kind.replace("_"," ")+": "+e.name+(e.duration?` (${dur(e.duration)})`:"")];

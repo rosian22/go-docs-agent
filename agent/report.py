@@ -4,7 +4,7 @@ import time
 
 LABELS = {"prepare": "Clone the fork", "extract": "Extract facts", "detect": "Detect changes", "analyse": "API analyst", "render": "Render annotations",
           "spec_checks": "Spec checks", "write": "Doc writer", "doc_checks": "Doc checks", "judge": "Judge", "assemble": "Assemble docs",
-          "final_gates": "Final gates", "publish": "Commit + PR", "done": "Done"}
+          "final_gates": "Final gates", "summarise": "Summarise the changes", "publish": "Commit + PR", "done": "Done"}
 
 
 def dur(s):
@@ -83,6 +83,8 @@ def pr_body(store, run_id, ctx, cfg):
            "## Please review"]
     if ctx.get("commits"):
         out.insert(2, "## New commits covered\n\n" + "\n".join(f"- `{c.split(' ', 1)[0]}` {c.split(' ', 1)[-1]}" for c in ctx["commits"][:30]))
+    if ctx.get("change_summary"):
+        out.insert(2, "## What changed in the documentation\n\n" + "\n".join(f"- {p}" for p in ctx["change_summary"]) + "\n\nWritten by the model from the changed lines.")
     if ctx["judge"]:
         out.append(f"The same model wrote and judged the prose, so treat this as a hint, not proof. It confirmed {claims - len(disputed) - len(unproven)} of {claims} statements.")
     items = [f"- Disputed, in {s}: {b['text']}\n  - {b['reason']}" for s, b in disputed] + [f"- Not confirmed, in {s}: {b['text']}" for s, b in unproven]

@@ -52,14 +52,18 @@ class LLM:
         if self.cfg.llm_strict_model and self.cfg.llm_model not in names:
             raise LLMMisconfigured(f"LLM_MODEL={self.cfg.llm_model} is not on the server. Available: {', '.join(names)}")
 
-    def ask(self, system: str, user: str, schema: dict, name: str, effort: str = ""):
-        """Returns (answer, usage). usage is also attached to LLMBadOutput as .usage."""
+    def ask(self, system: str, user: str, schema: dict, name: str, effort: str = "", limit: int = 0):
+        """Returns (answer, usage). usage is also attached to LLMBadOutput as .usage.
+
+        limit is the longest sensible answer in tokens. Without it, a model that starts to repeat itself runs for minutes."""
         c = self.cfg
         estimate = (len(system) + len(user)) // 3
         room = min(c.llm_max_output_tokens, c.llm_context_tokens - estimate)
         if room < 2000:
             raise LLMMisconfigured(f"prompt '{name}' needs about {estimate} tokens, which leaves too little of LLM_CONTEXT_TOKENS={c.llm_context_tokens} "
                                    "for the answer. Load the model with a larger context.")
+        if limit and effort == "none":  # thinking counts as output, so no limit when it is on
+            room = min(room, limit)
         body = {"model": c.llm_model, "temperature": c.llm_temperature, "max_tokens": room,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "response_format": {"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}}}

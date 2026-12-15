@@ -72,15 +72,21 @@ def main():
             part = claims[i:i + 12]
             blocks = [{"text": t, "block": n} for n, (t, _) in enumerate(part)]
             try:
-                a, u = LLM(dataclasses.replace(cfg, llm_max_output_tokens=14000)).ask(writer.JUDGE_SYSTEM, writer.judge_prompt(src, blocks, ""), writer.judge_schema(len(blocks)), "judge", effort if effort != "default" else "")
+                used = []
+
+                def ask(full, *prompt):
+                    a, u = LLM(dataclasses.replace(cfg, llm_max_output_tokens=14000)).ask(*prompt, "judge", effort if effort != "default" else "")
+                    used.append(u)
+                    return a
+                verdicts = writer.judge(ask, src, blocks, "")
             except LLMBadOutput as e:
                 misses.append(f"{effort}: no usable answer: {e}")
                 secs += e.usage["duration"]
                 continue
-            secs, out = secs + u["duration"], out + u["tokens_out"]
-            verdict = {v["id"]: v for v in a["verdicts"]}
+            secs, out = secs + sum(u["duration"] for u in used), out + sum(u["tokens_out"] for u in used)
+            verdict = {v["id"]: v for v in verdicts}
             for n, (text, truth) in enumerate(part, 1):
-                said = verdict.get(n, {}).get("verdict") == "supported"
+                said = verdict.get(n, {}).get("verdict") == "confirmed"
                 caught += not truth and not said
                 accepted += truth and said
                 if said != truth:

@@ -123,7 +123,7 @@ def test_power_cut_resumes_only_the_current_step(bench, state, moment):
 
 
 def test_outage_waits_and_resumes(bench):
-    bench.llm.override["judge-errors"] = [LLMUnavailable("server is down")]
+    bench.llm.override["first-judge-errors"] = [LLMUnavailable("server is down")]
     run_id, status, _ = bench.run()
     assert status == "waiting" and "server is down" in bench.error(run_id)
     assert bench.machine(run_id).go() == "done"
@@ -163,6 +163,7 @@ def test_judge_dispute_about_a_route_goes_back_to_the_analyst(bench):
         a = FakeLLM().correct("judge-api", user, schema)
         a["verdicts"][0].update(verdict="unsupported", reason="the price is in RON, not bani")
         return a
+    bench.llm.doubt = True
     bench.llm.override["judge-api"] = [dispute]
     run_id, status, m = bench.run()
     assert status == "done", bench.error(run_id)
@@ -210,10 +211,51 @@ def test_judge_skips_what_it_already_confirmed(bench, origin):
     bench.llm.calls.clear()
     run_id, status, m = bench.run()
     assert status == "done", bench.error(run_id)
-    assert [c for c in bench.llm.calls if not c.startswith("judge")] == ["writer-operations"]
-    assert [c for c in bench.llm.calls if c.startswith("judge")] == ["judge-operations"]
+    assert [c for c in bench.llm.calls if "judge" not in c] == ["writer-operations", "summary"]
+    assert [c for c in bench.llm.calls if "judge" in c] == ["first-judge-operations"]
     old = {d for ds in first.ctx["confirmed"].values() for d in ds}
     assert old and old <= {d for ds in m.ctx["confirmed"].values() for d in ds}
+
+
+def test_update_explains_what_changed_in_the_docs(bench, origin):
+    """First run: no summary. Update: one, in the run and the pull request. A bad answer does not stop the run."""
+    first_id, _, first = bench.run()
+    assert "summary" not in bench.llm.calls and "summarise" not in [s["state"] for s in bench.store.steps(first_id)]
+    assert "What changed" not in report.pr_body(bench.store, first_id, first.ctx, bench.cfg)
+    merge(origin, first)
+    for change, answers, points in (("vet", [], ["Something changed."]), ("lint", [LLMBadOutput("cut off")] * 3, None)):
+        (origin / "Makefile").write_text((origin / "Makefile").read_text() + f"\n{change}:\n\tgo vet ./...\n")
+        git(origin, "commit", "-qam", "add make " + change)
+        bench.llm.override["summary"] = answers
+        run_id, status, m = bench.run()
+        assert status == "done", bench.error(run_id)
+        assert m.ctx.get("change_summary") == points  # the point with an unknown code name is dropped
+        assert ("- Something changed." in report.pr_body(bench.store, run_id, m.ctx, bench.cfg)) == bool(points)
+        assert ui.Reader(bench.cfg.data_dir).run(run_id)["change_summary"] == (points or [])
+        merge(origin, m)
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_power_cut_during_the_summary(bench, origin, moment):
+    _, _, first = bench.run()
+    merge(origin, first)
+    (origin / "Makefile").write_text((origin / "Makefile").read_text() + "\nvet:\n\tgo vet ./...\n")
+    git(origin, "commit", "-qam", "add make vet")
+    run_id = bench.new()
+    broken = bench.machine(run_id)
+    work = broken.do_summarise
+
+    def cut():
+        if moment == "after":
+            work()
+        raise PowerCut
+    broken.do_summarise = cut
+    with pytest.raises(PowerCut):
+        broken.go()
+    bench.store = Store(bench.cfg.data_dir / "agent.db")
+    m = bench.machine(run_id)
+    assert m.go() == "done" and m.ctx["change_summary"] == ["Something changed."]
+    assert [s["state"] for s in bench.store.steps(run_id) if s["status"] == "interrupted"] == ["summarise"]
 
 
 def test_run_for_another_target_is_not_continued(bench):
@@ -223,6 +265,34 @@ def test_run_for_another_target_is_not_continued(bench):
     assert bench.machine(run_id).go() == "failed" and "settings now say" in bench.error(run_id)
     run_id, status, _ = bench.run()
     assert status == "failed" and "has no branch named other" in bench.error(run_id)
+
+
+def test_a_correction_can_only_touch_the_named_blocks():
+    blocks = [{"heading": "", "style": "bullet", "text": t, "cites": ["a.go#F"]} for t in ("One.", "Two.", "Three.")]
+    assert writer.named_blocks(["block 2: the number 7 is not in the cited source", 'block 2, "Two.": wrong']) == [2]
+    assert writer.named_blocks(["block 2: wrong", "the section never mentions qty"]) == [] == writer.named_blocks([])
+    fix = writer.fix_schema(["a.go#F"], 3, [2])["properties"]
+    assert fix["replace"]["items"]["properties"]["id"]["enum"] == [2] and fix["replace"]["maxItems"] == 1 and fix["add"]["maxItems"] == 0
+    prompt = writer.fix_prompt("errors", {"a.go#F": "func F() {}"}, ["qty"], "", blocks, ["block 2: wrong"], False)
+    assert "2. Two." in prompt and "Three." not in prompt and "qty" not in prompt
+
+
+def test_full_check_only_where_the_quick_check_doubts():
+    src = {"a.go#F": "func F() int {\n\treturn limitOfTen\n}"}
+    claims = [{"text": t, "block": b, "cites": ["a.go#F"]} for t, b in (("One.", 1), ("Two.", 1), ("Three.", 2), ("Four.", 3))]
+    asked = []
+
+    def ask(full, system, prompt, schema):
+        asked.append((full, prompt))
+        if full:
+            return {"verdicts": [{"id": 1, "quote": "return limitOfTen", "reason": "fits", "verdict": "supported"}, {"id": 2, "quote": "return limitOfTen", "reason": "wrong", "verdict": "unsupported"},
+                                 {"id": 3, "quote": "return limitOfTen", "reason": "fits", "verdict": "supported"}]}
+        assert "2: \treturn limitOfTen" in prompt
+        # two is doubted, three is confirmed, four points at a line that proves nothing
+        return {"verdicts": [{"id": i, "line": line, "reason": "", "verdict": v} for i, line, v in ((1, 2, "supported"), (2, 2, "unsupported"), (3, 2, "supported"), (4, 3, "supported"))]}
+    got = writer.judge(ask, src, claims, "")
+    assert [f for f, _ in asked] == [False, True] and "Three." not in asked[1][1]
+    assert [(v["id"], v["text"], v["verdict"]) for v in got] == [(1, "One.", "confirmed"), (2, "Two.", "disputed"), (3, "Three.", "confirmed"), (4, "Four.", "confirmed")]
 
 
 def test_every_sentence_is_judged_alone():
@@ -259,6 +329,7 @@ def test_judge_dispute_goes_back_to_the_writer_then_is_reported(bench):
         a = FakeLLM().correct("judge-errors", user, schema)
         a["verdicts"][0].update(verdict="unsupported", reason="rounds down, not up")
         return a
+    bench.llm.doubt = True
     bench.llm.override["judge-errors"] = [dispute] * 3
     run_id, status, m = bench.run()
     assert status == "done"
@@ -459,10 +530,10 @@ def test_web_page_data(bench):
         r = ui.Reader(bench.cfg.data_dir)
         run = r.run(b)
         seen.update(activity=run["activity"]["name"], work=r.step(b, run["activity"]["step_id"])["work"])
-        return FakeLLM().correct("judge-errors", user, schema)
-    bench.llm.override["judge-errors"] = [look]
+        return FakeLLM().correct("first-judge-errors", user, schema)
+    bench.llm.override["first-judge-errors"] = [look]
     assert m.go() == "done"
-    assert seen["activity"] == "judge-errors" and [w["status"] for w in seen["work"]] == ["running", "waiting"]
+    assert seen["activity"] == "first-judge-errors" and [w["status"] for w in seen["work"]] == ["running", "waiting", "waiting"]
     r = ui.Reader(bench.cfg.data_dir)
     assert [x["id"] for x in r.runs()] == [b, a]
     run = r.run(a)

@@ -46,6 +46,7 @@ flowchart TB
   judge{"Judge<br/>one call per route and section"}
   assemble["Assemble docs<br/>links, tables, diagrams, examples"]
   gates{"Final gates<br/>build, vet, test, code unchanged"}
+  summary["Summarise what changed<br/>in the documentation"]
   publish["Commit and open PR"]
   stop(["Stop, nothing published"])
   idle(["Done, nothing to do"])
@@ -62,11 +63,12 @@ flowchart TB
   judge -- route disputed, up to 2 times --> analyse
   judge --> assemble --> gates
   gates -- fail --> stop
-  gates -- pass --> publish
+  gates -- first run --> publish
+  gates -- update --> summary --> publish
 
   classDef model fill:#EEEDFE,stroke:#534AB7,color:#26215C
   classDef check fill:#E1F5EE,stroke:#0F6E56,color:#04342C
-  class analyse,write,judge model
+  class analyse,write,judge,summary model
   class spec,doc,gates check
 ```
 
@@ -90,9 +92,10 @@ After the last retry:
 | Spec checks | Facts, specs, swagger, the running service | Problems per route, example answers, special cases such as an empty or wrong value | go, HTTP |
 | Doc writer | One section's brief, the code for it and the special cases | Short blocks of text, each citing code | model |
 | Doc checks | Blocks, cited code, facts | Problems per section | none |
-| Judge | Single sentences about one route or section, its code and the special cases, but not the citations | Supported or not, with a quote and a reason | model |
+| Judge | Single sentences about one route or section, its code and the special cases, but not the citations | Supported or not, with the line that proves it. Where there is doubt, a second check with a quote and a reason | model |
 | Assemble docs | Blocks, facts, recorded answers | Markdown files | `gofacts` |
 | Final gates | Clean code and result | Pass or fail | go, `gofacts guard` |
+| Summarise the changes | Only on an update: the changed lines of the docs | Up to 6 points, for the pull request and the web page | model |
 | Commit and open PR | Result | Branch, patch, pull request | git, GitHub API |
 
 ## How new commits are found
@@ -129,6 +132,7 @@ Commits decide **whether** to work. Hashes decide **what** to redo, because a di
 | `agent/writer.py` | Doc sections, writer and judge prompts, doc checks |
 | `agent/annotate.py`, `agent/render.py` | Go comments and Markdown, written by code |
 | `agent/publish.py` | Commit, push and pull request, with the safety rules |
+| `agent/summary.py` | The short summary of what an update changed |
 | `agent/text.py` | Sentence splitting and quote matching |
 | `agent/llm.py` | Model client. Swap providers here |
 | `agent/ui.py`, `agent/ui.html` | The read-only web page |

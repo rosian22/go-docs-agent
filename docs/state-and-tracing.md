@@ -42,7 +42,7 @@ sequenceDiagram
 - A file lock makes sure two processes never work at the same time.
 - An unexpected error also keeps the run resumable. After 3 failures in a row at the same step, the run ends as failed.
 
-`tests/test_agent.py` cuts the power before and after the work of each of the 12 states. Every time, only that step repeats and the resulting files are identical.
+`tests/test_agent.py` cuts the power before and after the work of each of the 13 states. Every time, only that step repeats and the resulting files are identical.
 
 ## What is recorded
 
@@ -52,14 +52,14 @@ sequenceDiagram
 | Step | Start, end, duration, status, result, error, tokens, cost |
 | Model call | Tokens in, out and thinking, duration, cost, attempt, which model really answered, full prompt and answer |
 | Tool call | Command, exit code, duration, output if it failed |
-| Check | Pass or fail, and every problem found. For the judge: every claim with verdict, quote and reason |
+| Check | Pass or fail, and every problem found. For the judge: every claim with its verdict and proof, and the reason where there was a doubt |
 | Retry | Round number and the problems sent back |
 
 Tokens in `local.env` are removed before anything is written.
 
 ## Looking at a run
 
-The web page shows everything above: live progress, loops, the judge's reasons and a comparison of two runs. See the [README](../README.md#watch-it). It runs in its own container, so restarting it never disturbs a run.
+The web page shows everything above: live progress, loops, the judge's reasons and a comparison of two runs. See [The web page](web-page.md). It runs in its own container, so restarting it never disturbs a run.
 
 From the terminal:
 
