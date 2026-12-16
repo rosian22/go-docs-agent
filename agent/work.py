@@ -8,7 +8,7 @@ WORK = {
                 ("List the new commits", "git log", False), ("Merge the original repo", "git merge original", False),
                 ("Build the unchanged service", "go build", False), ("Vet it", "go vet", False), ("Run its tests", "go test", False)],
     "extract": [("Reset the working copy", "git reset", True), ("Read routes, types and symbols with the Go type checker", "gofacts facts", True)],
-    "detect": [("Hash the code behind each route and section", "hashes", True)],
+    "detect": [("List code that no page was written from", "code no page was written from", True), ("Hash the code behind each route and section", "hashes", True)],
     "analyse": [("Ask the model to describe the route", "analyst", True)],
     "render": [("Restore the clean code", "restore clean code", True), ("Write the annotations", "gofmt -w", True), ("Generate swagger.json and swagger.yaml", "swag init", True),
                ("Prove that only comments changed", "gofacts guard", True)],

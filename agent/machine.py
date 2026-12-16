@@ -331,6 +331,8 @@ class Machine:
                 c["sections"][sid] = writer.tidy(old)
             if not old or prev["hashes"]["sections"].get(sid) != h:
                 c["todo_sections"].append(sid)
+        c["unread"] = writer.unread(facts, [writer.section_context(self.pristine, facts, c["files"], sid)[0] for sid in writer.SECTIONS])
+        self.trace("check", "code no page was written from", unread=c["unread"])
         self.trace("check", "hashes", todo=c["todo_routes"] + c["todo_sections"], unchanged=[x for x in [*c["hashes"]["routes"], *c["hashes"]["sections"]] if x not in c["todo_routes"] + c["todo_sections"]])
         if prev and prev["hashes"]["tree"] == c["hashes"]["tree"] and not c["merged"] and not c["publish_old"]:
             return "done", "the new commits do not change the code"

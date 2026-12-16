@@ -390,6 +390,16 @@ def test_full_check_only_where_the_quick_check_doubts():
     assert [(v["id"], v["text"], v["verdict"]) for v in got] == [(1, "One.", "confirmed"), (2, "Two.", "disputed"), (3, "Three.", "confirmed"), (4, "Four.", "confirmed")]
 
 
+@pytest.mark.parametrize("line", [0, -1, 999])
+def test_a_line_that_does_not_exist_is_a_doubt_not_a_crash(line):
+    import jsonschema
+    quick = {"verdicts": [{"id": 1, "line": line, "reason": "not shown", "verdict": "supported"}]}
+    jsonschema.validate(quick, writer.quick_schema(1))
+    ask = lambda full, *_: {"verdicts": [{"id": 1, "quote": "return limitOfTen", "reason": "fits", "verdict": "supported"}]} if full else quick
+    (got,) = writer.judge(ask, {"a.go#F": "func F() int {\n\treturn limitOfTen\n}"}, [{"text": "One.", "block": 1}], "")
+    assert (got["verdict"], got["check"], got["doubt"]) == ("confirmed", "full", "not shown")
+
+
 def test_every_sentence_is_judged_alone():
     blocks = [{"text": "It defaults to 1. `qty` is at most 5."}, {"text": "Done."}]
     assert [(c["block"], c["text"]) for c in writer.claims([{**b, "cites": []} for b in blocks])] == [(1, "It defaults to 1."), (1, "`qty` is at most 5."), (2, "Done.")]
@@ -655,6 +665,97 @@ def test_head_is_tried_on_the_running_service(bench):
     assert [(h["request"], h["status"]) for h in m.ctx["observed"]["head"]] == [("HEAD /items", 200), ("HEAD /items/7", 200)]
     assert "HEAD /items/7 -> 200" in writer.notes_for("errors", m.ctx["observed"], m.ctx["facts"])
     assert "`HEAD /items` returned 200" in (m.repo / "docs/api.md").read_text()
+
+
+STOCK = """// Package stock asks the warehouse service.
+package stock
+
+import (
+	"net/http"
+	"time"
+)
+
+const wait = 300 * time.Millisecond
+
+type Client struct{ Base string }
+
+// Left says whether the warehouse still has the item.
+func (c Client) Left() bool {
+	res, err := (&http.Client{Timeout: wait}).Get(c.Base + "/left")
+	if err != nil {
+		return true
+	}
+	res.Body.Close()
+	return res.StatusCode == http.StatusOK
+}
+"""
+
+
+def add_outside_service(origin):
+    """The handler calls another service through an interface. The API stays exactly the same."""
+    (origin / "internal/stock").mkdir()
+    (origin / "internal/stock/stock.go").write_text(STOCK)
+    shop = origin / "internal/shop/shop.go"
+    text = shop.read_text().replace("func Router() http.Handler {", "type Warehouse interface{ Left() bool }\n\nvar warehouse Warehouse\n\nfunc Router(w Warehouse) http.Handler {\n\twarehouse = w")
+    shop.write_text(text.replace("\tif id != 7 {", "\tif id != 7 || !warehouse.Left() {"))
+    main = origin / "cmd/api/main.go"
+    main.write_text(main.read_text().replace("shop.Router()", "shop.Router(stock.Client{Base: warehouseURL})").replace('"shop/internal/shop"\n', '"shop/internal/shop"\n\t"shop/internal/stock"\n')
+                    .replace("func main() {", 'const warehouseURL = "http://127.0.0.1:1"\n\nfunc main() {'))
+    test = origin / "internal/shop/shop_test.go"
+    test.write_text(test.read_text().replace("Router().", "Router(full{}).") + "\ntype full struct{}\n\nfunc (full) Left() bool { return true }\n")
+    git(origin, "add", "-A")
+    git(origin, "commit", "-qm", "ask the warehouse")
+
+
+def test_outside_service_reaches_the_docs_though_the_api_is_the_same(bench, origin):
+    _, _, m = bench.run()
+    assert "The code calls no other system" in (m.repo / "docs/architecture.md").read_text()
+    merge(origin, m)
+    before = m.ctx["facts"]
+    add_outside_service(origin)
+    run_id, status, m = bench.run()
+    assert status == "done", bench.error(run_id)
+    facts, api = m.ctx["facts"], lambda f: [(r["id"], [p["name"] for p in r["params"]], [(x["status"], x.get("consts")) for x in r["responses"]]) for r in f["routes"]]
+    assert api(facts) == api(before)
+    assert facts["external"] == [{"kind": "HTTP", "target": "net/http.Client.Get", "symbol": "internal/stock/stock.go#Client.Left"}]
+    assert "internal/stock/stock.go#Client.Left" in next(r for r in facts["routes"] if r["id"] == "GET /items/{id}")["slice"]
+    text = (m.repo / "docs/architecture.md").read_text()
+    assert '-. "HTTP" .-> o0(["Client.Left"])' in text and "`Client.Left` | HTTP | `net/http.Client.Get` |" in text
+    assert "Client.Left" in m.context_for("architecture")[1] and "Client.Left (HTTP, in internal/stock/stock.go)" in writer.complete_lists(facts)
+
+
+@pytest.mark.parametrize("file, old, new", [("internal/stock/stock.go", "300 *", "900 *"), ("cmd/api/main.go", "127.0.0.1:1", "127.0.0.1:2")])
+def test_new_address_or_timeout_updates_the_architecture(bench, origin, file, old, new):
+    add_outside_service(origin)
+    _, _, m = bench.run()
+    merge(origin, m)
+    (origin / file).write_text((origin / file).read_text().replace(old, new))
+    git(origin, "commit", "-qam", "tune")
+    bench.llm.calls.clear()
+    run_id, status, m = bench.run()
+    assert status == "done", bench.error(run_id)
+    assert "writer-architecture" in bench.llm.calls
+
+
+def test_a_constant_used_only_in_a_table_updates_the_route(bench, origin):
+    code = origin / "internal/shop/shop.go"
+    code.write_text(code.read_text().replace("const maxSize = 5", "const maxSize = 5\n\nconst known = 7\n\nvar stock = map[int]bool{known: true}").replace("if id != 7 {", "if !stock[id] {"))
+    git(origin, "commit", "-qam", "use a table")
+    _, _, m = bench.run()
+    assert {"internal/shop/shop.go#stock", "internal/shop/shop.go#known"} <= set(next(r for r in m.ctx["facts"]["routes"] if r["id"] == "GET /items/{id}")["slice"])
+
+
+def test_code_that_no_page_reads_is_reported(bench, origin):
+    _, _, m = bench.run()
+    assert m.ctx["unread"] == ["internal/shop/shop.go#Blue"]  # declared, never used
+    merge(origin, m)
+    (origin / "internal/shop/extra.go").write_text("package shop\n\nconst forgotten = 1\n")
+    git(origin, "add", "-A")
+    git(origin, "commit", "-qm", "extra")
+    run_id, status, m = bench.run()
+    assert status == "done", bench.error(run_id)
+    assert m.ctx["unread"] == ["internal/shop/extra.go#forgotten", "internal/shop/shop.go#Blue"]
+    assert "No page was written from `forgotten`" in report.pr_body(bench.store, run_id, m.ctx, bench.cfg)
 
 
 def test_secrets_never_reach_the_trace(tmp_path):

@@ -1,0 +1,113 @@
+{
+  "system": "You write documentation for a Go HTTP service, for an engineer who has never seen it. You get source code, each piece under its cite key.\n\nRules:\n- State only what the source and the observed answers show. If you are not sure, leave it out.\n- You see only a part of the code. Never write that the service lacks something only because you do not see it. The complete lists show what exists.\n- Every block lists the keys that prove it in cites. Cite the code that does the thing, not code nearby. Never write cite keys inside text.\n- Write specific facts: exact names, limits, defaults, order of steps, and how rounding works. No filler, no praise, no advice that the code does not support.\n- Never say what the tests check, cover or miss. The test cases are read from the test code and added automatically. How to run the tests is fine.\n- Use only numbers that appear in the cited source. Never calculate example values; real examples are added automatically.\n- Put code names, paths and commands in `backticks`, spelled exactly as in the source.\n- One idea per block, at most 3 sentences. Do not repeat what another block already says. Short, plain English sentences. No Markdown headings, tables or links inside text.\n- heading starts a new sub-section above the block. Use \"\" to stay in the current one.",
+  "user": "Source code:\n\n### internal/catalog/pricing.go#Convert\n// Convert turns an amount in RON bani into the target currency, rounded half\n// away from zero to the currency's display precision.\nfunc Convert(bani int64, to Currency) float64 {\n\tscale := math.Pow10(fractionDigits[to])\n\treturn math.Round(float64(bani)/100*fxRates[to]*scale) / scale\n}\n\n### internal/catalog/pricing.go#EUR\n\tEUR Currency = \"EUR\"\n\n### internal/catalog/pricing.go#HUF\n\tHUF Currency = \"HUF\"\n\n### internal/catalog/pricing.go#ParseCurrency\n// ParseCurrency accepts a currency code in any letter case.\nfunc ParseCurrency(s string) (Currency, error) {\n\tc := Currency(strings.ToUpper(strings.TrimSpace(s)))\n\tif _, ok := fxRates[c]; !ok {\n\t\treturn \"\", fmt.Errorf(\"unsupported currency %q\", s)\n\t}\n\treturn c, nil\n}\n\n### internal/catalog/pricing.go#RON\n\tRON Currency = \"RON\"\n\n### internal/catalog/pricing.go#fractionDigits\n// fractionDigits is the display precision of each currency.\nvar fractionDigits = map[Currency]int{\n\tRON: 2,\n\tEUR: 2,\n\tHUF: 0,\n}\n\n### internal/catalog/pricing.go#fxRates\n// fxRates are indicative rates, in units of the currency for 1 RON.\n// They are fixed for the PoC.\nvar fxRates = map[Currency]float64{\n\tRON: 1,\n\tEUR: 0.2012,\n\tHUF: 79.45,\n}\n\n### internal/catalog/product.go#Product.UnitPrice\n// UnitPrice is the price of one unit in RON bani after the discount.\n// Integer division rounds the discounted price down.\nfunc (p Product) UnitPrice() int64 {\n\tif p.DiscountPercent <= 0 {\n\t\treturn p.PriceMinor\n\t}\n\treturn p.PriceMinor * int64(100-p.DiscountPercent) / 100\n}\n\n### internal/catalog/store.go#ErrNotFound\nvar ErrNotFound = errors.New(\"product not found\")\n\n### internal/catalog/store.go#NewStore\nfunc NewStore(products []Product) *Store {\n\tsorted := slices.Clone(products)\n\tslices.SortFunc(sorted, func(a, b Product) int { return cmp.Compare(a.ID, b.ID) })\n\treturn &Store{products: sorted}\n}\n\n### internal/catalog/store.go#SeedProducts\n// SeedProducts is the fixed catalog the PoC serves.\nfunc SeedProducts() []Product {\n\treturn []Product{\n\t\t{\n\t\t\tID:          1,\n\t\t\tSlug:        \"nimbus-14-laptop\",\n\t\t\tName:        \"Nimbus 14 Laptop\",\n\t\t\tDescription: \"14-inch ultralight laptop for everyday work.\",\n\t\t\tCategory:    CategoryElectronics,\n\t\t\tPriceMinor:  349999,\n\t\t\tStock:       12,\n\t\t\tRating:      4.6,\n\t\t\tSpecs: LaptopSpecs{\n\t\t\t\tBrand:          \"Nimbus\",\n\t\t\t\tCPU:            \"8-core 3.2 GHz\",\n\t\t\t\tRAMGB:          16,\n\t\t\t\tStorageGB:      512,\n\t\t\t\tScreenInches:   14,\n\t\t\t\tWarrantyMonths: 24,\n\t\t\t},\n\t\t},\n\t\t{\n\t\t\tID:              2,\n\t\t\tSlug:            \"the-pragmatic-gopher\",\n\t\t\tName:            \"The Pragmatic Gopher\",\n\t\t\tDescription:     \"A practical guide to writing maintainable Go services.\",\n\t\t\tCategory:        CategoryBooks,\n\t\t\tPriceMinor:      8990,\n\t\t\tDiscountPercent: 20,\n\t\t\tStock:           3,\n\t\t\tRating:          4.8,\n\t\t\tSpecs: BookSpecs{\n\t\t\t\tAuthor:   \"Jane Gopher\",\n\t\t\t\tPages:    312,\n\t\t\t\tISBN:     \"978-0-00-000000-2\",\n\t\t\t\tLanguage: \"en\",\n\t\t\t\tFormat:   \"paperback\",\n\t\t\t},\n\t\t},\n\t\t{\n\t\t\tID:          3,\n\t\t\tSlug:        \"basic-cotton-tee\",\n\t\t\tName:        \"Basic Cotton Tee\",\n\t\t\tDescription: \"Regular-fit crew neck t-shirt.\",\n\t\t\tCategory:    CategoryFashion,\n\t\t\tPriceMinor:  5900,\n\t\t\tStock:       0,\n\t\t\tRating:      4.1,\n\t\t\tSpecs: ApparelSpecs{\n\t\t\t\tSizes:    []string{\"S\", \"M\", \"L\", \"XL\"},\n\t\t\t\tColor:    \"navy\",\n\t\t\t\tMaterial: \"100% cotton\",\n\t\t\t},\n\t\t},\n\t}\n}\n\n### internal/catalog/store.go#Store.Get\nfunc (s *Store) Get(id int) (Product, error) {\n\tfor _, p := range s.products {\n\t\tif p.ID == id {\n\t\t\treturn p, nil\n\t\t}\n\t}\n\treturn Product{}, ErrNotFound\n}\n\n### internal/catalog/store.go#Store.List\n// List returns every product, ordered by ID.\nfunc (s *Store) List() []Product {\n\treturn slices.Clone(s.products)\n}\n\n### internal/httpapi/handlers.go#defaultQty\n\tdefaultQty = 1\n\n### internal/httpapi/handlers.go#handlers.healthz\nfunc (h *handlers) healthz(w http.ResponseWriter, _ *http.Request) {\n\twriteJSON(w, http.StatusOK, HealthResponse{Status: \"ok\"})\n}\n\n### internal/httpapi/handlers.go#handlers.index\nfunc (h *handlers) index(w http.ResponseWriter, _ *http.Request) {\n\tproducts := h.store.List()\n\tresp := IndexResponse{\n\t\tCount:    len(products),\n\t\tProducts: make([]ProductSummary, 0, len(products)),\n\t}\n\tfor _, p := range products {\n\t\tresp.Products = append(resp.Products, ProductSummary{\n\t\t\tID:       p.ID,\n\t\t\tSlug:     p.Slug,\n\t\t\tName:     p.Name,\n\t\t\tCategory: string(p.Category),\n\t\t\tPrice:    money(p.UnitPrice(), catalog.RON),\n\t\t\tInStock:  p.Stock > 0,\n\t\t\tURL:      fmt.Sprintf(\"/products/%d\", p.ID),\n\t\t})\n\t}\n\twriteJSON(w, http.StatusOK, resp)\n}\n\n### internal/httpapi/handlers.go#handlers.product\nfunc (h *handlers) product(w http.ResponseWriter, r *http.Request) {\n\tid, err := strconv.Atoi(r.PathValue(\"id\"))\n\tif err != nil || id < 1 {\n\t\twriteError(w, http.StatusBadRequest, \"invalid_id\", \"id must be a positive integer\")\n\t\treturn\n\t}\n\n\tquery := r.URL.Query()\n\n\tcurrency := catalog.RON\n\tif raw := query.Get(\"currency\"); raw != \"\" {\n\t\tif currency, err = catalog.ParseCurrency(raw); err != nil {\n\t\t\twriteError(w, http.StatusBadRequest, \"invalid_currency\", \"currency must be one of RON, EUR, HUF\")\n\t\t\treturn\n\t\t}\n\t}\n\n\tqty := defaultQty\n\tif raw := query.Get(\"qty\"); raw != \"\" {\n\t\tif qty, err = strconv.Atoi(raw); err != nil || qty < 1 || qty > maxQty {\n\t\t\twriteError(w, http.StatusBadRequest, \"invalid_qty\", fmt.Sprintf(\"qty must be an integer between 1 and %d\", maxQty))\n\t\t\treturn\n\t\t}\n\t}\n\n\tp, err := h.store.Get(id)\n\tif errors.Is(err, catalog.ErrNotFound) {\n\t\twriteError(w, http.StatusNotFound, \"product_not_found\", fmt.Sprintf(\"product %d does not exist\", id))\n\t\treturn\n\t}\n\tif err != nil {\n\t\twriteError(w, http.StatusInternalServerError, \"internal\", \"internal server error\")\n\t\treturn\n\t}\n\n\tunit := p.UnitPrice()\n\tresp := ProductResponse{\n\t\tID:          p.ID,\n\t\tSlug:        p.Slug,\n\t\tName:        p.Name,\n\t\tDescription: p.Description,\n\t\tCategory:    string(p.Category),\n\t\tUnitPrice:   money(unit, currency),\n\t\tQuantity:    qty,\n\t\tTotal:       money(unit*int64(qty), currency),\n\t\tStock:       p.Stock,\n\t\tAvailable:   p.Stock >= qty,\n\t\tRating:      p.Rating,\n\t\tSpecs:       p.Specs,\n\t}\n\tif p.DiscountPercent > 0 {\n\t\tlist := money(p.PriceMinor, currency)\n\t\tresp.ListPrice = &list\n\t\tresp.DiscountPercent = p.DiscountPercent\n\t}\n\twriteJSON(w, http.StatusOK, resp)\n}\n\n### internal/httpapi/handlers.go#maxQty\n\tmaxQty     = 10\n\n### internal/httpapi/handlers.go#money\nfunc money(bani int64, c catalog.Currency) Money {\n\treturn Money{Amount: catalog.Convert(bani, c), Currency: string(c)}\n}\n\n### internal/httpapi/middleware.go#logRequests\n// logRequests writes one access-log line per request.\n// Data minimisation (GDPR): only method, path, status and duration are logged;\n// query strings and client IPs are left out on purpose.\nfunc logRequests(logger *slog.Logger, next http.Handler) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tstart := time.Now()\n\t\trec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}\n\t\tnext.ServeHTTP(rec, r)\n\t\tlogger.Info(\"request\",\n\t\t\t\"method\", r.Method,\n\t\t\t\"path\", r.URL.Path,\n\t\t\t\"status\", rec.status,\n\t\t\t\"duration_ms\", time.Since(start).Milliseconds(),\n\t\t)\n\t})\n}\n\n### internal/httpapi/middleware.go#recoverPanics\nfunc recoverPanics(logger *slog.Logger, next http.Handler) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tdefer func() {\n\t\t\tv := recover()\n\t\t\tif v == nil {\n\t\t\t\treturn\n\t\t\t}\n\t\t\tif v == http.ErrAbortHandler {\n\t\t\t\tpanic(v)\n\t\t\t}\n\t\t\tlogger.Error(\"panic\", \"path\", r.URL.Path, \"panic\", v, \"stack\", string(debug.Stack()))\n\t\t\twriteError(w, http.StatusInternalServerError, \"internal\", \"internal server error\")\n\t\t}()\n\t\tnext.ServeHTTP(w, r)\n\t})\n}\n\n### internal/httpapi/middleware.go#statusRecorder.Unwrap\nfunc (r *statusRecorder) Unwrap() http.ResponseWriter {\n\treturn r.ResponseWriter\n}\n\n### internal/httpapi/middleware.go#statusRecorder.WriteHeader\nfunc (r *statusRecorder) WriteHeader(code int) {\n\tr.status = code\n\tr.ResponseWriter.WriteHeader(code)\n}\n\n### internal/httpapi/responses.go#writeError\nfunc writeError(w http.ResponseWriter, status int, code, message string) {\n\twriteJSON(w, status, ErrorResponse{Error: ErrorBody{Code: code, Message: message}})\n}\n\n### internal/httpapi/responses.go#writeJSON\nfunc writeJSON(w http.ResponseWriter, status int, v any) {\n\tw.Header().Set(\"Content-Type\", \"application/json; charset=utf-8\")\n\tw.WriteHeader(status)\n\t// The status line is already sent; an encoding error cannot be reported to the client.\n\t_ = json.NewEncoder(w).Encode(v)\n}\n\n### internal/httpapi/router.go#NewRouter\n// NewRouter returns the HTTP handler of the catalog service.\nfunc NewRouter(store *catalog.Store, logger *slog.Logger) http.Handler {\n\th := &handlers{store: store}\n\n\tmux := http.NewServeMux()\n\tmux.HandleFunc(\"GET /{$}\", h.index)\n\tmux.HandleFunc(\"GET /products/{id}\", h.product)\n\tmux.HandleFunc(\"GET /healthz\", h.healthz)\n\n\treturn logRequests(logger, recoverPanics(logger, mux))\n}\n\n### internal/catalog/product.go#CategoryBooks\n\tCategoryBooks       Category = \"books\"\n\n### internal/catalog/product.go#CategoryElectronics\n\tCategoryElectronics Category = \"electronics\"\n\n### internal/catalog/product.go#CategoryFashion\n\tCategoryFashion     Category = \"fashion\"\n\nComplete lists from a parser, and answers observed on the running service. Use them to get the behaviour right, and cite the code that causes it (the routing code when no handler matches):\n- complete list of routes: GET /, GET /healthz, GET /products/{id}\n- complete list of environment variables: PORT\n- complete list of error codes: internal, invalid_currency, invalid_id, invalid_qty, product_not_found\n- complete list of calls to other systems and third-party libraries: none\n- order of every request: logRequests, then recoverPanics, then the router, then the handler\n- HEAD on a GET route: HEAD / -> 200\n- HEAD on a GET route: HEAD /healthz -> 200\n- HEAD on a GET route: HEAD /products/1 -> 200\n- `id` is well formed but unknown: GET /products/1000000 -> 404 product_not_found\n- `currency` is left out: GET /products/1 -> 200\n- `currency` is empty: GET /products/1?currency= -> 200\n- `currency` is invalid: GET /products/1?currency=zzz-invalid -> 400 invalid_currency\n- `currency` is in the other letter case: GET /products/1?currency=huf -> 200\n- `currency` has spaces around it: GET /products/1?currency=%20HUF%20 -> 200\n- `qty` is left out: GET /products/1 -> 200\n- `qty` is empty: GET /products/1?qty= -> 200\n- `qty` is invalid: GET /products/1?qty=zzz-invalid -> 400 invalid_qty\n- `qty` is one below the minimum: GET /products/1?qty=0 -> 400 invalid_qty\n- `qty` is one above the maximum: GET /products/1?qty=11 -> 400 invalid_qty\n- `id` is malformed and `currency` is invalid: GET /products/zzz-invalid?currency=zzz-invalid -> 400 invalid_id\n- `id` is malformed and `qty` is invalid: GET /products/zzz-invalid?qty=zzz-invalid -> 400 invalid_id\n- `id` is unknown and `currency` is invalid: GET /products/1000000?currency=zzz-invalid -> 400 invalid_currency\n- `id` is unknown and `qty` is invalid: GET /products/1000000?qty=zzz-invalid -> 400 invalid_qty\n- `currency` is invalid and `qty` is invalid: GET /products/1?currency=zzz-invalid&qty=zzz-invalid -> 400 invalid_currency\n\nWrite the section \"Changing the service safely\".\nWhat a person changing this code must know: values that must be changed in more than one place, what callers notice when a check, a limit or a rounding rule changes, and comments in the code that state a deliberate decision such as privacy or rounding. 5 to 10 blocks.",
+  "answer": {
+    "blocks": [
+      {
+        "heading": "Changing the service safely",
+        "style": "paragraph",
+        "text": "The supported currencies are defined in two places that must stay in step: the `RON`, `EUR` and `HUF` constants and the keys of `fxRates` and `fractionDigits`. `ParseCurrency` accepts a code only if it is a key of `fxRates`, so a new currency missing from `fractionDigits` would be accepted but rounded with precision 0.",
+        "cites": [
+          "internal/catalog/pricing.go#RON",
+          "internal/catalog/pricing.go#EUR",
+          "internal/catalog/pricing.go#HUF",
+          "internal/catalog/pricing.go#fxRates",
+          "internal/catalog/pricing.go#fractionDigits",
+          "internal/catalog/pricing.go#ParseCurrency",
+          "internal/catalog/pricing.go#Convert"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "The error message for a bad currency lists \"RON, EUR, HUF\" as a literal string in the handler. Update that text whenever a currency is added or removed, because it is not generated from `fxRates`.",
+        "cites": [
+          "internal/httpapi/handlers.go#handlers.product"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "The `qty` limit is set by `maxQty` and the error text is built from it, so changing `maxQty` changes both the validation and the message. The default quantity is `defaultQty`, and the handler reports `available` as `stock >= qty`.",
+        "cites": [
+          "internal/httpapi/handlers.go#maxQty",
+          "internal/httpapi/handlers.go#defaultQty",
+          "internal/httpapi/handlers.go#handlers.product"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "Callers see a change in the `qty` limit as a different 400 `invalid_qty` response for quantities at the edge. Callers also see a change in `available` when stock or the quantity limit changes.",
+        "cites": [
+          "internal/httpapi/handlers.go#handlers.product",
+          "internal/httpapi/handlers.go#maxQty"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "paragraph",
+        "text": "Prices are stored in RON bani and converted in `Convert`, which rounds half away from zero to the currency's display precision. The function `math.Round` is what makes this rounding, so changing it or the `fractionDigits` values changes every amount the API returns in that currency.",
+        "cites": [
+          "internal/catalog/pricing.go#Convert",
+          "internal/catalog/pricing.go#fractionDigits"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "The `fxRates` values are indicative and fixed for the PoC, as the comment on the variable says. Changing a rate changes every converted price, and callers will see different amounts with no change to the product data.",
+        "cites": [
+          "internal/catalog/pricing.go#fxRates"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "paragraph",
+        "text": "`UnitPrice` applies the discount with integer division, so the discounted price is rounded down before any currency conversion. Changing this to rounding up or to float arithmetic changes the RON bani value that every price and total is built from.",
+        "cites": [
+          "internal/catalog/product.go#Product.UnitPrice"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "The access log deliberately omits query strings and client IPs for data minimisation under GDPR. Only method, path, status and duration are logged, so adding those fields is a privacy decision and not just a logging change.",
+        "cites": [
+          "internal/httpapi/middleware.go#logRequests"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "The middleware order is set in `NewRouter`: `logRequests` wraps `recoverPanics`, which wraps the mux. Reordering them changes whether panics are logged with the request line and whether a panic response is itself logged.",
+        "cites": [
+          "internal/httpapi/router.go#NewRouter",
+          "internal/httpapi/middleware.go#recoverPanics"
+        ]
+      },
+      {
+        "heading": "",
+        "style": "bullet",
+        "text": "`recoverPanics` re-raises `http.ErrAbortHandler` so the server can abort the connection, and turns any other panic into a 500 `internal` response. Removing that check changes how deliberate aborts behave.",
+        "cites": [
+          "internal/httpapi/middleware.go#recoverPanics",
+          "internal/httpapi/responses.go#writeError"
+        ]
+      }
+    ]
+  },
+  "error": null,
+  "usage": {
+    "tokens_in": 6637,
+    "tokens_out": 1424,
+    "tokens_reasoning": 0,
+    "served_by": "anthropic/claude-haiku-5.5 by Google",
+    "finish": "stop",
+    "cost": 0.0013757,
+    "duration": 6.894785642623901,
+    "role": "writer",
+    "provider": "openrouter",
+    "reference_cost": 0.055028
+  }
+}

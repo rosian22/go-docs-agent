@@ -166,7 +166,8 @@ def probe_route(svc, facts, route, spec, swagger):
     schemas = {"schemas": facts["schemas"]}
 
     def get(values, query=None):
-        url = fill(route["path"], values) + ("?" + urllib.parse.urlencode(query) if query else "")
+        # A space as %20, not +. The docs once said that "+HUF+" is accepted.
+        url = fill(route["path"], values) + ("?" + urllib.parse.urlencode(query, quote_via=urllib.parse.quote) if query else "")
         r = svc.call(url)
         r["code"] = error_code(r, codes)
         key = (r["status"], r["code"])

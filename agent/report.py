@@ -92,6 +92,7 @@ def pr_body(store, run_id, ctx, cfg):
     items += [f"- Removed from {r['section']}, could not be verified: {r['text']}\n  - {r['reason']}" for r in ctx.get("removed", [])]
     items += [f"- **Not documented**, the agent could not read this code: {u['what']} ({u['file']}:{u['line']})" for u in ctx["facts"].get("unresolved", [])]
     items += [f"- {w}" for w in ctx.get("spec_warnings", [])]
+    items += [f"- No page was written from `{k.split('#')[1]}` in {k.split('#')[0]}, so changes there do not update the docs" for k in ctx.get("unread", [])]
     out.append("\n".join(items) if items else "No open points.")
     out.append(f"{t['llm_calls']} model calls ({cfg.models_text}), {t['retries']} retries, {t['tokens_in']:,} tokens in and {t['tokens_out']:,} out.")
     return "\n\n".join(out)
